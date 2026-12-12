@@ -30,7 +30,7 @@
     "dependencies": {
         "@fastify/websocket": "^11.3.7",
         "@maroonedsoftware/appconfig": "^2.7.1",
-        "@maroonedsoftware/authentication": "^6.8.1",
+        "@maroonedsoftware/authentication": "^7.0.0",
         "@maroonedsoftware/errors": "^1.9.2",
         "@maroonedsoftware/fastify": "^0.4.14",
         "@maroonedsoftware/logger": "^1.1.10",
