@@ -116,6 +116,13 @@ core's and ends in `SIGKILL`: a worker that took the verb and then hung is not a
 forever. A remote worker gets the verb and keeps its connection, because the process restarting is
 somebody else's supervisor's business and the core will want to talk to its replacement.
 
+**A worker that fails its handshake is stopped, not only given up on.** One that has not announced
+itself in time, prints something that is not the handshake line, or announces a contract or an
+engine the core cannot use is still running, and nothing else will ever stop it. The core ends it by
+the sequence above, `SIGTERM` and then `SIGKILL` after the grace period, before it answers the request
+that started it, and counts it as a restart as it counts a crash. Otherwise each request starts another
+beside the last, and a count that only sees exits never reaches the limit that would stop it trying.
+
 An exit the core did not ask for is a crash, and the core restarts it with backoff, holding the
 restart count against it. An exit that follows a `SIGTERM` or a `/terminate` is not, however it is
 timed: a worker that finishes draining a second after the core stopped waiting has done its job.
@@ -201,7 +208,7 @@ model's own and a floor beats nothing to a core deciding what fits. The driver's
 is no help here: inside a container it names processes by host PID, which a worker cannot match to
 its own.
 
-### Three rules, each paid for
+### Four rules, each paid for
 
 **`POST /speak` loads on demand.** If the model is not resident, `/speak` loads it and then speaks.
 It does not fail with "no model loaded" and it does not require the client to call `/load` first.
@@ -236,6 +243,12 @@ silently degrades to `unload` over TCP, and what that cannot reclaim goes unrepo
 it locally restarts it. The core still sends the signal to a local worker that has stopped
 answering, but the verb is what it reaches for first, and it is the only thing that works in both
 places.
+
+**Having the model and starting to speak are one step.** A request that waits its turn checks again,
+once it has it, that the variant it wants is loaded, and loads it if not; nothing can unload between
+that check and the synthesis starting, and an unload waits for a synthesis that has started. The
+worker used to load, wait for its turn and then speak, so a `/unload` that arrived in the wait ran at
+the same time as the synthesis, or before it, on an engine then holding no model.
 
 ### Core policy, not worker policy
 
@@ -300,6 +313,17 @@ It is separate from `/health` because they answer different questions to differe
 monitor polls `/health` and gets every engine's licence with it. **And it is not a route to consult
 before speaking.** `/speak` loads on demand, and a client that reads this first to decide whether it
 needs to has rebuilt the round trip per utterance that rule 1 exists to remove.
+
+### What loads a model
+
+A synthesis does: `/speak`, a dialogue, the OpenAI route, a session, and **hearing a voice's
+preview**, which is a fixed line spoken in that voice. So does warming a variant (§ 10), and nothing
+else a client can ask for. Every one of them takes a lease, so each counts against `maxResidentModels`, waits for a slot or evicts for one, is
+listed by `GET /residency`, and leaves the model to its keep-alive. The other per-engine reads,
+`capabilities` and `voices`, bring the worker process up and never load a model.
+
+A preview was counted among those reads until December 2026. The worker loaded a model for it and the
+core did not know, so a public `GET` could put a second model on a card with room for one.
 
 ### `POST /engines/{engine}/unload`, for giving the memory back now
 
@@ -646,6 +670,22 @@ than `stream: true` does**, because every failure is still a pre-headers failure
 first-byte latency and pays for it in diagnosis. A caller rendering a file rather than feeding a
 player should ask for `stream: false` and will get a better error the day something breaks.
 
+### When the client goes away
+
+**A request whose client has hung up stops, whatever it was doing.** While it waits for a slot it
+leaves the queue, evicts nothing and loads nothing. Once it is being spoken, the core aborts its
+request to the worker, and the worker stops the engine at its next chunk. Both halves hold for
+`stream: false` as much as for `stream: true`: a buffered answer that nobody will read costs the same
+card as a streamed one. The one thing that is not stopped is a load already running, because no engine
+can be interrupted in the middle of one, and the model it leaves is there for the next request. A
+`/speak/stream` session whose socket closes is the same: before `ready` it leaves the queue, and after
+it the piece being spoken stops.
+
+Until December 2026 only a streamed answer already being sent noticed. The core listened for the
+request closing, which Node reports as soon as the body has been read, and the worker listened only
+while it streamed, so a client that gave up on a queued or a buffered request had it synthesised to
+the end with everybody else waiting behind it.
+
 ### Errors
 
 ```json
@@ -935,7 +975,7 @@ engine unpacks: Kokoro reads a voicepack's members only once each says it is no 
 
 **Creating and deleting a voice are management routes** (§ 10): they write files on the box, so the
 same guard applies and a page from another machine is refused. Listing voices and hearing a preview
-stay open, like speaking.
+stay open, like speaking. A preview is speaking, and takes a residency slot as it does (§ 3).
 
 **Creating a voice loads no model and takes no residency slot.** An adapter's `create_voice` stores
 the reference and returns. Work that needs the model, such as computing a speaker embedding, happens
@@ -1821,8 +1861,9 @@ if one is there, but only a virtualenv inside `install.venvDir`. An engine
 the operator configured is `conflict`: it is theirs to remove, by editing their file. So is an
 engine that is speaking, because an uninstall that cut a stream off would hand that caller a
 truncated file for a reason it could not have predicted; the removal happens under the same lock a
-load takes, so nothing can start one in between. An engine that is not installed is
-`unknown_engine`.
+load takes, so nothing can start one in between. Nor can anything start its worker again: stopping one
+takes up to the drain grace, and a request for the engine that arrives meanwhile waits for the removal
+and is then answered `unknown_engine`, as any request for an engine that is not installed is.
 
 Weights are left alone. They live in the engine's own cache (for Chatterbox, the Hugging Face cache
 in the user's home), which other tools on the box share, and 9.7 GB is not something to delete as a
@@ -1861,7 +1902,8 @@ up to ten minutes; past that the job fails with `conflict` and nothing has chang
 refuses instead, because its caller is present to be told; a reinstall's caller has usually gone,
 and on a busy box a reinstall that refused whenever the engine was speaking would never finish.
 Under the lock it records the new slot in the state database, stops the old worker, and declares
-the engine again, which reads the new `workerVersion` and `outdated`. The database is committed
+the engine again, which reads the new `workerVersion` and `outdated`. A request that arrives
+while the old worker is stopping waits for that, and is answered by the new one. The database is committed
 first, so a core that dies at any point after it boots on the new virtualenv, and one that dies
 before it boots on the old. The old slot is deleted last.
 

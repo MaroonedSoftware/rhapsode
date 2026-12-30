@@ -211,6 +211,92 @@ describe('the residency manager', () => {
         speaking.release();
     });
 
+    it('wakes a request still waiting when an earlier one has timed out', async () => {
+        // The one that gave up left its wake in the queue, so the next release spent itself on a
+        // request that had already been refused and the live one slept out its whole deadline.
+        const residency = build({ evictionWaitSeconds: 30 });
+
+        const speaking = await residency.acquire('tone', 'fast');
+        const impatient = residency.acquire('piper', 'fast');
+        await settle();
+        await clock.advance(20);
+        const patient = residency.acquire('kokoro', 'fast');
+        await settle();
+        const refused = expect(impatient).rejects.toThrow(/waited 30s/);
+        await clock.advance(11);
+        await refused;
+
+        speaking.release();
+        await settle();
+
+        expect(workers.calls).toContain('kokoro:load:fast');
+        expect(residency.waiting).toBe(0);
+        (await patient).release();
+    });
+
+    it('wakes everybody waiting, so two requests for one model share it at once', async () => {
+        const residency = build();
+
+        const speaking = await residency.acquire('tone', 'fast');
+        const first = residency.acquire('piper', 'fast');
+        const second = residency.acquire('piper', 'fast');
+        await settle();
+        expect(residency.waiting).toBe(2);
+
+        speaking.release();
+        await settle();
+
+        // Neither has let go, and both have a lease.
+        expect(residency.waiting).toBe(0);
+        expect(workers.calls.filter(call => call === 'piper:load:fast')).toHaveLength(1);
+        (await first).release();
+        (await second).release();
+    });
+
+    it('does not strand the next request when the one that was woken fails to load', async () => {
+        // The failure leaves the slot empty and takes no lease, so nothing would ever release it.
+        const residency = build();
+
+        const speaking = await residency.acquire('tone', 'fast');
+        const doomed = expect(residency.acquire('piper', 'fast')).rejects.toThrow('no weights');
+        const next = residency.acquire('kokoro', 'fast');
+        await settle();
+
+        workers.failNextLoad = 'no weights';
+        speaking.release();
+        await doomed;
+        await settle();
+
+        expect(workers.calls).toContain('kokoro:load:fast');
+        (await next).release();
+    });
+
+    it('stops waiting for a request that has been given up, and never loads for it', async () => {
+        const residency = build();
+
+        const speaking = await residency.acquire('tone', 'fast');
+        const caller = new AbortController();
+        const queued = expect(residency.acquire('piper', 'fast', {}, caller.signal)).rejects.toMatchObject({ code: 'model_unavailable' });
+        await settle();
+        expect(residency.waiting).toBe(1);
+
+        caller.abort();
+        await queued;
+        expect(residency.waiting).toBe(0);
+        expect(clock.armed).toBe(0);
+
+        speaking.release();
+        await settle();
+        // The model it was waiting to evict is still there for the next request that wants it.
+        expect(workers.calls).toEqual(['tone:load:fast']);
+    });
+
+    it('takes no lease for a request given up before it asked', async () => {
+        const residency = build();
+        await expect(residency.acquire('tone', 'fast', {}, AbortSignal.abort())).rejects.toMatchObject({ code: 'model_unavailable' });
+        expect(workers.calls).toEqual([]);
+    });
+
     it('counts a lease once however many times it is released', async () => {
         // A double release lets the next request evict a model that is still speaking, which is why
         // the flag on the lease is not optional.

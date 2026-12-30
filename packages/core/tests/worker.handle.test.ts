@@ -3,7 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DateTime } from 'luxon';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RhapsodeJsonLogger } from '../src/logging/rhapsode.logger.js';
 import type { EngineEntry } from '../src/registry/engine.registry.js';
@@ -159,6 +160,94 @@ describe('a local worker handle', () => {
 
         expect(client.closed).toBe(1);
     });
+});
+
+/**
+ * Real processes, because what matters is whether one is left running. None of them binds a socket,
+ * so unlike the supervision suite these run inside a sandbox too.
+ */
+describe('a worker that starts wrongly and does not exit', () => {
+    const FOREVER = 'setInterval(() => {}, 1000);';
+    const handshake = (fields: Record<string, unknown>) =>
+        `console.log(${JSON.stringify(JSON.stringify({ ready: true, contract: 1, engine: 'tone', listen: 'unix:/unused', ...fields }))});`;
+
+    let socketDir: string | undefined;
+    const pids: number[] = [];
+
+    afterEach(() => {
+        for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, 'SIGKILL');
+        if (socketDir !== undefined) rmSync(socketDir, { recursive: true, force: true });
+        socketDir = undefined;
+    });
+
+    function alive(pid: number): boolean {
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /** Each start prints its pid on stderr, which the core forwards to its log. */
+    function handleFor(script: string, overrides: Partial<SupervisorOptions> = {}) {
+        socketDir = mkdtempSync(join(tmpdir(), 'rh-'));
+        const states: { process: string; restarts: number; lastError?: string }[] = [];
+        const logger = new RhapsodeJsonLogger('warn', line => {
+            const pid = /pid=(\d+)/.exec(line)?.[1];
+            if (pid !== undefined) pids.push(Number(pid));
+        });
+        const command = { command: process.execPath, args: ['-e', `console.error('pid=' + process.pid); ${script}`] };
+        const handle = new LocalWorkerHandle('tone', { ...entry, ...command }, { ...options, socketDir, ...overrides }, logger, state =>
+            states.push(state),
+        );
+        return { handle, states };
+    }
+
+    it.each([
+        ['prints something that is not a handshake', `console.log('Loading weights...'); ${FOREVER}`, /not a handshake: Loading weights/],
+        ['speaks a contract this core does not', `${handshake({ contract: 99 })} ${FOREVER}`, /speaks contract 99/],
+        ['answers to another name', `${handshake({ engine: 'noisy' })} ${FOREVER}`, /announced itself as "noisy"/],
+    ])(
+        'stops one that %s, and counts it',
+        async (_what, script, message) => {
+            const { handle, states } = handleFor(script, { startupTimeoutSeconds: 30, drainGraceMs: 5000 });
+
+            await expect(handle.ensureUp()).rejects.toThrow(message);
+
+            await vi.waitFor(() => expect(pids).toHaveLength(1));
+            expect(alive(pids[0]!)).toBe(false);
+            expect(handle.restarts).toBe(1);
+            // The reason, rather than the signal the core itself sent.
+            expect(handle.lastError).toMatch(message);
+            expect(states.at(-1)).toMatchObject({ process: 'down', restarts: 1 });
+        },
+        60_000,
+    );
+
+    it('stops one that never announces itself, with SIGKILL when it ignores SIGTERM', async () => {
+        const { handle } = handleFor(`process.on('SIGTERM', () => {}); ${FOREVER}`, { startupTimeoutSeconds: 5, drainGraceMs: 200 });
+
+        await expect(handle.ensureUp()).rejects.toThrow(/did not announce itself in time/);
+
+        await vi.waitFor(() => expect(pids).toHaveLength(1));
+        expect(alive(pids[0]!)).toBe(false);
+        expect(handle.restarts).toBe(1);
+    }, 60_000);
+
+    it('opens the circuit after maxRestarts of them, and spawns no more', async () => {
+        const { handle, states } = handleFor(`console.log('nope'); ${FOREVER}`, { startupTimeoutSeconds: 30, maxRestarts: 2, drainGraceMs: 5000 });
+        // It ran well once, long ago. That is no credit to a worker which cannot start now.
+        Object.assign(handle as unknown as { upSince: DateTime }, { upSince: DateTime.utc().minus({ hours: 1 }) });
+
+        await expect(handle.ensureUp()).rejects.toThrow(/not a handshake/);
+        await expect(handle.ensureUp()).rejects.toThrow(/not a handshake/);
+        expect(states.at(-1)).toMatchObject({ process: 'failed', restarts: 2 });
+
+        await expect(handle.ensureUp()).rejects.toThrow(/failed to stay up 2 times/);
+        await vi.waitFor(() => expect(pids).toHaveLength(2));
+        expect(pids.filter(alive)).toEqual([]);
+    }, 60_000);
 });
 
 describe('the socket directory', () => {

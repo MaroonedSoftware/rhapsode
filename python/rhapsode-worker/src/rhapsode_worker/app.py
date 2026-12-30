@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from typing import Any, TypeVar
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -85,16 +86,18 @@ def create_app(worker: Worker) -> Starlette:
         """
         worker.reject_if_draining()
         voice = check_voice_id(request.path_params["voice"])
-        await worker.ensure_loaded(None)
+        caller = _Caller(request)
+        try:
+            await caller.while_connected(worker.slots().acquire())
+            try:
+                pcm = await caller.while_connected(_collect(await worker.preview(voice, caller.check)))
+            finally:
+                worker.slots().release()
+        finally:
+            caller.close()
 
         native = worker.engine.native_format
-        async with worker.slots():
-            await worker.until_synthesising_fewer_than(max(1, worker.engine.concurrency))
-            pcm = bytearray()
-            async for chunk in worker.preview(voice):
-                pcm.extend(chunk)
-
-        body = encoding.wav_header(native.sample_rate, native.channels, len(pcm)) + bytes(pcm)
+        body = encoding.wav_header(native.sample_rate, native.channels, len(pcm)) + pcm
         return Response(body, media_type="audio/wav")
 
     async def load(request: Request) -> Response:
@@ -131,36 +134,36 @@ def create_app(worker: Worker) -> Starlette:
     async def speak(request: Request) -> Response:
         worker.reject_if_draining()
         _check_disconnect_assumption(request, worker)
-        return await answer(worker.validate(await _json_body(request)))
+        return await answer(request, worker.validate(await _json_body(request)))
 
     async def dialogue(request: Request) -> Response:
         # Refused before the body is read by an engine without it, so an old client that sends a
         # conversation to the wrong engine hears why rather than a validation error about its turns.
         worker.reject_if_draining()
         _check_disconnect_assumption(request, worker)
-        return await answer(worker.validate_dialogue(await _json_body(request)))
+        return await answer(request, worker.validate_dialogue(await _json_body(request)))
 
-    async def answer(spoken: SpeakRequest | DialogueRequest) -> Response:
+    async def answer(request: Request, spoken: SpeakRequest | DialogueRequest) -> Response:
         """Everything after validation, which `/speak` and `/dialogue` do identically: load on demand,
         hold a slot for as long as the audio lasts, and fail with a status for as long as one can
         still be sent. protocol.md § 6."""
-        await worker.ensure_loaded(spoken.variant)
+        caller = _Caller(request)
+        try:
+            return await _answer(caller, spoken)
+        finally:
+            # Before a streamed answer starts, which has a disconnect listener of its own.
+            caller.close()
 
-        native = worker.engine.native_format
-        content_type = encoding.content_type_for(spoken.format, native.sample_rate, native.channels)
+    async def _answer(caller: _Caller, spoken: SpeakRequest | DialogueRequest) -> Response:
+        # The variant it was validated against, fixed before the wait for a slot: a request that named
+        # none means what is loaded now, and by the time there is a slot that may be another.
+        wanted = worker.engine.effective_variant(spoken.variant)
 
         # Serialised by default: one model, one utterance at a time is the right answer for a GPU.
         # The slot is held until the audio has finished, not until this handler returns, because a
         # streaming handler returns long before the audio does.
-        await worker.slots().acquire()
+        await caller.while_connected(worker.slots().acquire())
         released = False
-        # And until an abandoned synthesis has really ended, since it is still on the device: one
-        # model, one utterance at a time is what `concurrency` promises. protocol.md § 3.
-        try:
-            await worker.until_synthesising_fewer_than(max(1, worker.engine.concurrency))
-        except BaseException:
-            worker.slots().release()
-            raise
 
         def release() -> None:
             nonlocal released
@@ -169,12 +172,16 @@ def create_app(worker: Worker) -> Starlette:
                 worker.slots().release()
 
         try:
+            synthesis = await worker.synthesis(spoken, wanted, caller.check)
+            native = worker.engine.native_format
+            content_type = encoding.content_type_for(spoken.format, native.sample_rate, native.channels)
+
             if not spoken.stream:
                 # Buffered: the audio is finished by the time this returns, so the slot goes back
                 # here. The streaming branch cannot do the same, which is the whole reason release()
                 # exists rather than a `with` statement around the handler.
                 try:
-                    return await _buffered(worker, spoken, content_type, native)
+                    return await caller.while_connected(_buffered(synthesis, spoken, content_type, native))
                 finally:
                     release()
 
@@ -188,7 +195,7 @@ def create_app(worker: Worker) -> Starlette:
             # priming only the encoded stream primed that header: an unknown voice in wav was an
             # aborted connection. The encoded stream is primed after, so an ffmpeg that cannot start
             # is still a status.
-            first_pcm, pcm = await streaming.prime(worker.synthesis(spoken))
+            first_pcm, pcm = await streaming.prime(synthesis)
             if first_pcm is None:
                 raise WorkerError("the engine produced no audio")
             counted = _Counted(pcm)
@@ -257,6 +264,10 @@ def create_app(worker: Worker) -> Starlette:
         async def wrapped(request: Request) -> Response:
             try:
                 return await endpoint(request)
+            except _CallerGoneError:
+                # Nobody reads this, and it is not a failure, so it is not logged as one.
+                worker.log.debug("the client went away before its answer", path=request.url.path)
+                return Response(status_code=499)
             except Exception as error:
                 return refusal(error)
 
@@ -284,6 +295,67 @@ def create_app(worker: Worker) -> Starlette:
 
 
 Endpoint = Callable[[Request], Awaitable[Response]]
+T = TypeVar("T")
+
+
+class _CallerGoneError(Exception):
+    """The client hung up before it had an answer."""
+
+
+class _Caller:
+    """The client waiting for an answer that has not started, and whether it still is. § 6.
+
+    A StreamingResponse races its own disconnect listener, and that is what stops a streamed
+    synthesis. Nothing listened before one began or for a buffered answer at all, so a
+    `stream: false` whose client had gone was synthesised to the end, holding the slot and the
+    device throughout: with a 200-chunk engine, all 200 after hanging up on the first.
+    """
+
+    def __init__(self, request: Request) -> None:
+        self._gone = asyncio.ensure_future(_until_disconnected(request))
+
+    async def while_connected(self, work: Coroutine[Any, Any, T]) -> T:
+        """The work's result, or `_CallerGoneError` once the client goes, with the work cancelled.
+
+        Only for work that cancelling really ends. A load is not: its thread would run on with the
+        worker believing it had stopped.
+        """
+        task = asyncio.ensure_future(work)
+        try:
+            await asyncio.wait({task, self._gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                raise _CallerGoneError
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                # Waited for, because closing a synthesis is what tells its thread to stop.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+    def check(self) -> None:
+        """Raise if the client has gone, for between two pieces of work."""
+        if self._gone.done():
+            raise _CallerGoneError
+
+    def close(self) -> None:
+        self._gone.cancel()
+
+
+async def _until_disconnected(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _collect(source: AsyncIterator[bytes]) -> bytes:
+    """All of it, closing the source however this ends, so that a cancelled one stops the engine."""
+    collected = bytearray()
+    try:
+        async for chunk in source:
+            collected.extend(chunk)
+    finally:
+        await streaming.aclose(source)
+    return bytes(collected)
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
@@ -299,19 +371,17 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return body
 
 
-async def _buffered(worker: Worker, spoken: Any, content_type: str, native: Any) -> Response:
+async def _buffered(synthesis: AsyncIterator[bytes], spoken: Any, content_type: str, native: Any) -> Response:
     """`stream: false`, which reports failures strictly better than streaming does.
 
     Every failure is still a pre-headers failure, so a problem that would have been an aborted
     connection becomes an ordinary error envelope with a code and a retryable flag. It is also the
     only case where a WAV header can carry the real sizes.
     """
-    pcm = bytearray()
-    async for chunk in worker.synthesis(spoken):
-        pcm.extend(chunk)
+    pcm = await _collect(synthesis)
 
     async def once() -> Any:
-        yield bytes(pcm)
+        yield pcm
 
     body = bytearray()
     async for chunk in encoding.encode(

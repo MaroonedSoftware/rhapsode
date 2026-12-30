@@ -158,11 +158,14 @@ class Worker:
         """
         wanted = self.engine.effective_variant(variant)
         async with self._transition:
-            if self.model == "loaded" and self.engine.variant == wanted:
-                return
-            if self.model == "loaded":
-                await self._unload_locked()
-            await self._load_locked(wanted)
+            await self._ensure_loaded_locked(wanted)
+
+    async def _ensure_loaded_locked(self, wanted: str) -> None:
+        if self.model == "loaded" and self.engine.variant == wanted:
+            return
+        if self.model == "loaded":
+            await self._unload_locked()
+        await self._load_locked(wanted)
 
     async def _load_locked(self, variant: str) -> None:
         """Load, and if that fails clear the wreckage and try exactly once more.
@@ -430,7 +433,9 @@ class Worker:
 
         return fmt, language, params, seed, stream
 
-    def synthesis(self, request: SpeakRequest | DialogueRequest) -> AsyncIterator[bytes]:
+    async def synthesis(
+        self, request: SpeakRequest | DialogueRequest, variant: str, still_wanted: Callable[[], None]
+    ) -> AsyncIterator[bytes]:
         """The engine's PCM on a thread, counted until that thread ends rather than until the
         request does.
 
@@ -438,11 +443,35 @@ class Worker:
         when the call returns. Until then the device is busy, and loading or unloading under it is
         what crashed Dia on Metal with "failed assertion _status < MTLCommandBufferStatusCommitted".
         """
-        return self._counted(lambda: self.pcm(request))
+        return await self._begin(variant, lambda: self.pcm(request), still_wanted)
 
-    def preview(self, voice: str) -> AsyncIterator[bytes]:
-        """A voice's preview, counted as any synthesis is."""
-        return self._counted(lambda: self.engine.preview(voice))
+    async def preview(self, voice: str, still_wanted: Callable[[], None]) -> AsyncIterator[bytes]:
+        """A voice's preview, in whatever is loaded, counted as any synthesis is."""
+        return await self._begin(None, lambda: self.engine.preview(voice), still_wanted)
+
+    async def _begin(
+        self, variant: str | None, make: Callable[[], Iterator[bytes]], still_wanted: Callable[[], None]
+    ) -> AsyncIterator[bytes]:
+        """Load what a synthesis needs and count it as running, in one step. The caller holds a slot.
+
+        Under the transition lock, because an unload takes that lock and then waits for the count to
+        reach zero. Loading and counting used to be two steps with the wait for a slot between them,
+        and an unload that came while a request waited saw nothing running: `engine.speak` then ran
+        while `engine.unload` did, or after it on an engine holding no model. protocol.md § 3.
+
+        `still_wanted` raises if the client has gone. It is asked last, because the load before it
+        cannot be interrupted and is easily long enough for somebody to give up on.
+
+        The caller must read from the result before it waits for anything else: the count falls when
+        the synthesis thread ends, and the first read is what starts it.
+        """
+        async with self._transition:
+            await self._ensure_loaded_locked(self.engine.effective_variant(variant))
+            # An abandoned synthesis is still on the device until it really ends, and one model, one
+            # utterance at a time is what `concurrency` promises. protocol.md § 3.
+            await self.until_synthesising_fewer_than(max(1, self.engine.concurrency))
+            still_wanted()
+            return self._counted(make)
 
     def _counted(self, make: Callable[[], Iterator[bytes]]) -> AsyncIterator[bytes]:
         self._synthesising += 1

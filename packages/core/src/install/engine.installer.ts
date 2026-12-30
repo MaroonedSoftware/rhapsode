@@ -167,10 +167,7 @@ export class EngineInstaller {
         this.refuseIfBusy(id);
 
         const venv = this.engines.entry(id)?.venv;
-        await this.residency.forget(id, async () => {
-            await this.workers.forget(id);
-            this.engines.remove(id);
-        });
+        await this.residency.forget(id, () => this.workers.forget(id, () => this.engines.remove(id)));
         await this.managed.forget(id);
         // Both slots, so the remains of a reinstall that did not finish go with the engine. § 10.
         for (const slot of new Set([venv, ...this.slots(id)])) {
@@ -286,11 +283,12 @@ export class EngineInstaller {
                     // The database first, so a core that dies anywhere after this boots on the new
                     // virtualenv, and one that dies before it boots on the old.
                     await this.managed.record(id, configured);
-                    await this.workers.forget(id);
-                    // Removed and declared rather than declared over, so the restarts and the last
-                    // error of the worker just stopped are not reported against the new one.
-                    this.engines.remove(id);
-                    this.engines.declare(entry);
+                    await this.workers.forget(id, () => {
+                        // Removed and declared rather than declared over, so the restarts and the last
+                        // error of the worker just stopped are not reported against the new one.
+                        this.engines.remove(id);
+                        this.engines.declare(entry);
+                    });
                 },
                 REPLACE_WAIT_SECONDS,
             );

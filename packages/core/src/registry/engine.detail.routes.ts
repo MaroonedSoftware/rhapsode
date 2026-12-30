@@ -1,5 +1,4 @@
 import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 
 import type { FastifyPluginAsync } from 'fastify';
 
@@ -9,14 +8,16 @@ import { RhapsodeError } from '../errors/rhapsode.error.js';
 import { managementGuard } from '../management/management.module.js';
 import { EngineRegistry } from './engine.registry.js';
 import { WorkerRegistry } from '../workers/worker.registry.js';
-import { audioFloor } from '../speak/audio.floor.js';
+import { clientGone } from '../speak/client.gone.js';
+import { deliver, resolve, servicesOf } from '../speak/speak.pipeline.js';
 
 /**
  * The per-engine reads, proxied to the worker that owns the answer.
  *
- * These bring the worker *process* up on demand, which costs tens of megabytes and is fine. They do
- * not load a model, which costs gigabytes and is not: § 3 keeps those two apart precisely so that
- * asking what an engine can do does not cost a cold start.
+ * These bring the worker *process* up on demand, which costs tens of megabytes and is fine. All but
+ * one do not load a model, which costs gigabytes and is not: § 3 keeps those two apart precisely so
+ * that asking what an engine can do does not cost a cold start. The one is a voice's preview, which
+ * is a synthesis, and so goes through residency as `/speak` does.
  */
 export const engineDetailRoutes: FastifyPluginAsync = async app => {
     app.get<{ Params: { engine: string } }>('/engines/:engine/capabilities', async request => {
@@ -74,23 +75,19 @@ export const engineDetailRoutes: FastifyPluginAsync = async app => {
      *
      * A URL the core hands out and then does not serve is worse than no URL at all, because a
      * client that follows it gets a 404 it cannot distinguish from a deleted voice.
+     *
+     * Through `deliver`, for its lease. The worker loads a model to speak a preview, and without one
+     * the core did not know: anybody who could reach this public route could put a second model beside
+     * the resident one, past `maxResidentModels`, with nothing evicted for it, no keep-alive to free
+     * it and `GET /residency` not showing it. Buffered, as the worker's own answer is, so a failure is
+     * an error envelope. The clock starts at the synthesis, since a wait for a slot has its own.
      */
     app.get<{ Params: { engine: string; voice: string } }>('/engines/:engine/voices/:voice/preview', async (request, reply) => {
-        const client = await clientFor(request);
-        const upstream = await client.preview(request.params.voice, AbortSignal.timeout(PREVIEW_TIMEOUT_MS));
-
-        reply.hijack();
-        const raw = reply.raw;
-        raw.writeHead(200, { 'content-type': upstream.contentType, 'cache-control': 'no-store' });
-
-        try {
-            await pipeline(upstream.body, audioFloor(), raw);
-            raw.end();
-        } catch {
-            // Same rule as /speak: the status is spent, so the only honest ending is a break.
-            if (!raw.destroyed) raw.destroy();
-        }
-        return reply;
+        const gone = clientGone(reply);
+        const { engineId, variant, logger } = await resolve(servicesOf(request), request.params.engine, undefined);
+        return deliver(request, reply, { engineId, variant, stream: false, logger, gone }, client =>
+            client.preview(request.params.voice, AbortSignal.any([gone, AbortSignal.timeout(PREVIEW_TIMEOUT_MS)])),
+        );
     });
 };
 
