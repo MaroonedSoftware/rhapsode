@@ -99,6 +99,75 @@ describe('loading settings', () => {
     });
 });
 
+describe('checking the operator’s file', () => {
+    // Each of these used to be cast to its type and believed.
+    it.each([
+        [{ management: { origins: 'http://tower:8081.evil.example' } }, /management\.origins: .*array/],
+        [{ management: { origins: ['http://tower:8081/'] } }, /http:\/\/tower:8081\/.*management\.origins/],
+        [{ management: { token: 1234567890123456 } }, /management\.token/],
+        [{ management: { tokn: 'x' } }, /management: .*tokn/],
+        [{ managment: {} }, /the file: .*managment/],
+        [{ management: [] }, /management: /],
+        [{ server: { port: 70_000 } }, /server\.port/],
+        [{ log: { level: 'loud' } }, /log\.level/],
+        [{ residency: { maxResidentModels: 0 } }, /residency\.maxResidentModels/],
+        [{ residency: { idleUnloadSeconds: 'soon' } }, /residency\.idleUnloadSeconds/],
+        [{ workers: { socketDir: '' } }, /workers\.socketDir/],
+        [{ update: { check: 'maybe' } }, /update\.check/],
+        [{ engines: { tone: { venv: '/v/tone', keepAliveSeconds: -2 } } }, /engines\.tone\.keepAliveSeconds/],
+        [{ engines: { tone: '/v/tone' } }, /engines\.tone/],
+        [{ engines: [] }, /engines: /],
+    ])('refuses to start on %j, naming the setting', async (file, reason) => {
+        write('rhapsode.config.json', file);
+        await expect(loadSettings(configPath)).rejects.toThrow(reason);
+        await expect(loadSettings(configPath)).rejects.toThrow(configPath);
+    });
+
+    it('names everything that is wrong at once, so a file is mended in one go', async () => {
+        write('rhapsode.config.json', { server: { port: 0 }, log: { level: 'loud' } });
+        await expect(loadSettings(configPath)).rejects.toThrow(/server\.port.*log\.level/);
+    });
+
+    it('takes a null as not set, which is how the documented sample writes an absent token', async () => {
+        write('rhapsode.config.json', {
+            server: null,
+            management: { token: null, origins: [] },
+            install: { sourceDir: null, python: 'python3' },
+            residency: { idleUnloadSeconds: null },
+            engines: { tone: { venv: '/v/tone', keepAliveSeconds: null } },
+        });
+
+        const { settings, operator } = await load();
+
+        expect(settings).toEqual({
+            management: { origins: [] },
+            install: { python: 'python3' },
+            residency: {},
+            engines: { tone: { venv: '/v/tone' } },
+        });
+        expect(operator).toEqual(settings);
+    });
+
+    it('reads numbers and booleans as PATCH does, and leaves the rest of an engine’s entry alone', async () => {
+        const tone = { venv: '/v/tone', enabled: true, autostart: true, env: { A: '1' }, defaultVariant: 'plain' };
+        write('rhapsode.config.json', {
+            server: { port: '9000' },
+            update: { check: 'false' },
+            residency: { idleTerminateSeconds: '120' },
+            engines: { tone: { ...tone, keepAliveSeconds: '-1' } },
+        });
+
+        const { settings } = await load();
+
+        expect(settings).toEqual({
+            server: { port: 9000 },
+            update: { check: false },
+            residency: { idleTerminateSeconds: 120 },
+            engines: { tone: { ...tone, keepAliveSeconds: -1 } },
+        });
+    });
+});
+
 describe('importing the file the database replaced', () => {
     it('moves rhapsode.engines.json into the database once and renames it', async () => {
         write(MANAGED_FILE, { engines: { tone: { venv: '/v/tone', accepted: 'MIT' } } });

@@ -98,6 +98,9 @@ exception: the file's entry for an engine wins over the one an install recorded 
 }
 ```
 
+The server checks this file when it starts and does not start on a value it cannot use, or on a key it
+does not know: the message names each one. Leave a setting out, or write `null`, for its default.
+
 An engine entry with a `venv` is local and gets a process; one with a `url` is remote and does not.
 That is the only difference, and everything above the transport is the same code.
 

@@ -1538,6 +1538,17 @@ with nothing after the host and port. A per-engine setting for an engine that is
 is `unknown_engine`. The contract's numbers are coerced, as its booleans are (§ 10, "Installing"),
 so `"8080"` is read as 8080; `null` is not a number and always means "clear".
 
+**The operator's file is held to the same rules, at the start.** A value `PATCH /settings` would refuse,
+or a key it does not know, stops the core from starting, with a message naming the file and every key
+that is wrong. Numbers and booleans are coerced as a patch's are. The file used to be believed
+instead, and a mistake in it surfaced wherever the value was first used, or did not: `management.origins`
+written as a string rather than a list turned the check that keeps foreign pages out (above) into a
+substring search, which admitted `http://tower` where `http://tower:8081` was meant. A server that
+does not start is noticed. Three things the file may hold and a patch may not: `null`, which means "not
+set", `residency.idleUnloadSeconds` and `residency.idleTerminateSeconds`, which
+`residency.keepAliveSeconds` replaced (§ 3), and the rest of an engine's entry, which is not a setting
+and is not checked here.
+
 A server started without a state database (a core embedded as a library can be) answers
 `unsupported`, because it has nowhere to keep a setting, as it has nowhere to record an install.
 
