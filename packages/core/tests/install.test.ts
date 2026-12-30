@@ -551,7 +551,7 @@ describe('the install routes', () => {
 
             const refused = await install(app, 'research');
             expect(refused.statusCode).toBe(400);
-            expect(refused.json().error).toMatchObject({ code: 'bad_request' });
+            expect(refused.json().error).toMatchObject({ code: 'bad_request', acceptLicense: 'CC-BY-NC-4.0' });
             expect(refused.json().error.message).toContain('CC-BY-NC-4.0');
             expect(refused.json().error.message).toContain('?accept=CC-BY-NC-4.0');
             expect((await app.inject({ method: 'GET', url: '/installs' })).json()).toEqual([]);
@@ -583,6 +583,7 @@ describe('the install routes', () => {
                 const refused = await install(app, 'research', query);
                 expect(refused.statusCode, query).toBe(400);
                 expect(refused.json().error.message, query).toContain('?accept=CC-BY-NC-4.0');
+                expect(refused.json().error.acceptLicense, query).toBe('CC-BY-NC-4.0');
             }
         });
     });
@@ -592,6 +593,12 @@ describe('the install routes', () => {
 
         expect((await install(app, 'tone', '?accept=GPL-3.0')).statusCode).toBe(400);
         expect((await install(app, 'tone', '?accept=MIT')).statusCode).toBe(202);
+    });
+
+    it('names a licence to accept only in a refusal about one', async () => {
+        const app = await start(fakeRunner().runner);
+
+        expect((await install(app, 'nobody')).json().error).not.toHaveProperty('acceptLicense');
     });
 
     it('cannot install on a server built without a managed file', async () => {

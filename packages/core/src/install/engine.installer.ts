@@ -351,6 +351,9 @@ function catalogued(id: string): CatalogRecord {
  * Refuse an install whose weights may not be used commercially unless it names their licence, and
  * any `accept` that names something else. Named rather than a flag, so what is accepted is the
  * licence the client displayed, and a catalog relicensed since the client read it refuses. § 10.
+ *
+ * `acceptLicense` is what a client reads to ask somebody. The query stays in the message as well: a
+ * wizard from before the field looks for it there, and without it stops asking.
  */
 export function refuseUnaccepted(id: string, record: CatalogRecord, accept: unknown): void {
     const { weights, weightsCommercialUse } = record.license;
@@ -361,18 +364,32 @@ export function refuseUnaccepted(id: string, record: CatalogRecord, accept: unkn
         throw new RhapsodeError(
             'bad_request',
             `"${id}" has weights under ${weights}, which may not be used commercially. Install it with ${query} to accept that licence`,
+            { acceptLicense: weights },
         );
     }
-    throw new RhapsodeError('bad_request', `\`accept\` names the weights licence, which for "${id}" is ${weights}: ${query}`);
+    throw new RhapsodeError('bad_request', `\`accept\` names the weights licence, which for "${id}" is ${weights}: ${query}`, {
+        acceptLicense: weights,
+    });
 }
 
 /**
  * The licence a reinstall accepts: the one sent, or the one the last install recorded while it is
  * still the licence the catalog names. A catalog relicensed by an upgrade, or an entry recorded by
  * a core that kept no `accepted`, refuses as an install would, because nobody accepted these terms.
+ *
+ * A relicensing is asked about even where the new licence allows commercial use, which an install
+ * would not ask: somebody agreed to particular terms, and these are others. § 10.
  */
 export function acceptanceFor(id: string, record: CatalogRecord, recorded: string | undefined, accept: unknown): string | undefined {
-    if (accept === undefined && recorded === record.license.weights) return recorded;
+    const { weights } = record.license;
+    if (accept === undefined && recorded === weights) return recorded;
+    if (accept === undefined && recorded !== undefined) {
+        throw new RhapsodeError(
+            'bad_request',
+            `"${id}" was installed under ${recorded}, and its weights are now under ${weights}. Send ?accept=${encodeURIComponent(weights)} to accept that licence`,
+            { acceptLicense: weights },
+        );
+    }
     refuseUnaccepted(id, record, accept);
     return typeof accept === 'string' ? accept : undefined;
 }

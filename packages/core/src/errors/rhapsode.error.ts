@@ -28,20 +28,30 @@ export type ErrorCode = keyof typeof TAXONOMY;
 export class RhapsodeError extends Error {
     readonly status: number;
     readonly retryable: boolean;
+    /** The weights licence an install or a reinstall has to accept, on the refusals about one. § 10. */
+    readonly acceptLicense?: string;
 
     constructor(
         readonly code: ErrorCode,
         message: string,
-        options?: { cause?: unknown },
+        options?: { cause?: unknown; acceptLicense?: string },
     ) {
         super(message, options);
         this.name = 'RhapsodeError';
         this.status = TAXONOMY[code].status;
         this.retryable = TAXONOMY[code].retryable;
+        if (options?.acceptLicense !== undefined) this.acceptLicense = options.acceptLicense;
     }
 
-    envelope(): { error: { code: ErrorCode; message: string; retryable: boolean } } {
-        return { error: { code: this.code, message: this.message, retryable: this.retryable } };
+    envelope(): { error: { code: ErrorCode; message: string; retryable: boolean; acceptLicense?: string } } {
+        return {
+            error: {
+                code: this.code,
+                message: this.message,
+                retryable: this.retryable,
+                ...(this.acceptLicense === undefined ? {} : { acceptLicense: this.acceptLicense }),
+            },
+        };
     }
 
     static unknownEngine(id: string, known: string[]): RhapsodeError {

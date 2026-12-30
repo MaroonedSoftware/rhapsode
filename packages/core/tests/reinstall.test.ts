@@ -399,11 +399,41 @@ describe('reinstalling an engine', () => {
 
             const refused = await post(app, '/engines/research/reinstall');
             expect(refused.statusCode).toBe(400);
+            expect(refused.json().error).toMatchObject({ code: 'bad_request', acceptLicense: 'CC-BY-NC-SA-4.0' });
+            // What a wizard from before the field looks for.
             expect(refused.json().error.message).toContain('?accept=CC-BY-NC-SA-4.0');
 
             const accepted = await post(app, '/engines/research/reinstall?accept=CC-BY-NC-SA-4.0');
             expect((await settled(app, accepted.json().id)).state).toBe('succeeded');
             expect(managedEntry('research').accepted).toBe('CC-BY-NC-SA-4.0');
+        });
+
+        it('asks when one commercial licence replaced another, and a reinstall of everything leaves it for that', async () => {
+            CATALOG.research!.license = { code: 'MIT', weights: 'MIT', weightsCommercialUse: true };
+            const options = { version: '0.0.1' };
+            const app = await start(fakeRunner(options).runner);
+            await installStale(app, options, 'research', '?accept=MIT');
+            CATALOG.research!.license = { code: 'MIT', weights: 'Apache-2.0', weightsCommercialUse: true };
+
+            const all = ReinstallOutdated.parse((await post(app, '/installs/outdated')).json());
+            expect(all).toEqual({ jobs: [], skipped: [{ engine: 'research', reason: 'licence' }] });
+
+            const refused = await post(app, '/engines/research/reinstall');
+            expect(refused.statusCode).toBe(400);
+            expect(refused.json().error).toMatchObject({ code: 'bad_request', acceptLicense: 'Apache-2.0' });
+
+            const accepted = await post(app, '/engines/research/reinstall?accept=Apache-2.0');
+            expect((await settled(app, accepted.json().id)).state).toBe('succeeded');
+            expect(managedEntry('research').accepted).toBe('Apache-2.0');
+        });
+
+        it('asks nothing of commercial weights installed with no acceptance recorded', async () => {
+            CATALOG.research!.license = { code: 'MIT', weights: 'Apache-2.0', weightsCommercialUse: true };
+            const options = { version: '0.0.1' };
+            const app = await start(fakeRunner(options).runner);
+            await installStale(app, options, 'research', '');
+
+            expect((await post(app, '/engines/research/reinstall')).statusCode).toBe(202);
         });
 
         it('asks for an engine installed by a core that recorded no acceptance', async () => {
