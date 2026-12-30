@@ -428,6 +428,37 @@ describeWithSockets('a client that hangs up before the headers', () => {
     }, 60_000);
 });
 
+describeWithSockets('a worker stopped while a request for it queued', () => {
+    it('speaks through its replacement', async () => {
+        // The request read capabilities from the first process, and then spoke through that process's
+        // closed connection when its turn came: an `internal` for something the new worker could do.
+        const builder = await start(undefined, {
+            engines: {
+                tone: { venv: join(REPO, 'python/.venv') },
+                failing: {
+                    displayName: 'Failing',
+                    license: MIT,
+                    command: PYTHON,
+                    args: ['-m', 'engines.failing'],
+                    cwd: REPO,
+                    env: { PYTHONPATH: WORKER_TESTS, RHAPSODE_TEST_MODE: 'slow' },
+                },
+            },
+        });
+        const get = (url: string) => builder.app.inject({ method: 'GET', url });
+        await get('/engines/tone/capabilities');
+        const speaking = speak(builder, { engine: 'failing', text: 'x', format: 'pcm', stream: false });
+        await vi.waitFor(async () => expect((await get('/residency')).json().models[0]).toMatchObject({ leases: 1 }), { timeout: 30_000 });
+        const queued = speak(builder, { engine: 'tone', text: 'x', format: 'pcm', stream: false });
+        await vi.waitFor(async () => expect((await get('/residency')).json().waiting).toBe(1), { timeout: 30_000 });
+
+        expect((await builder.app.inject({ method: 'POST', url: '/engines/tone/unload' })).statusCode).toBe(200);
+
+        expect((await speaking).statusCode).toBe(200);
+        expect((await queued).statusCode).toBe(200);
+    }, 60_000);
+});
+
 describeWithSockets('version skew', () => {
     it('refuses a worker whose contract major is above its own, naming both', async () => {
         // The core and its workers ship separately, so they will disagree in the field. Designing

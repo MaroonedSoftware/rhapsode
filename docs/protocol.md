@@ -1742,8 +1742,9 @@ if one is there, but only a virtualenv inside `install.venvDir`. An engine
 the operator configured is `conflict`: it is theirs to remove, by editing their file. So is an
 engine that is speaking, because an uninstall that cut a stream off would hand that caller a
 truncated file for a reason it could not have predicted; the removal happens under the same lock a
-load takes, so nothing can start one in between. An engine that is not installed is
-`unknown_engine`.
+load takes, so nothing can start one in between. Nor can anything start its worker again: stopping one
+takes up to the drain grace, and a request for the engine that arrives meanwhile waits for the removal
+and is then answered `unknown_engine`, as any request for an engine that is not installed is.
 
 Weights are left alone. They live in the engine's own cache (for Chatterbox, the Hugging Face cache
 in the user's home), which other tools on the box share, and 9.7 GB is not something to delete as a
@@ -1782,7 +1783,8 @@ up to ten minutes; past that the job fails with `conflict` and nothing has chang
 refuses instead, because its caller is present to be told; a reinstall's caller has usually gone,
 and on a busy box a reinstall that refused whenever the engine was speaking would never finish.
 Under the lock it records the new slot in the state database, stops the old worker, and declares
-the engine again, which reads the new `workerVersion` and `outdated`. The database is committed
+the engine again, which reads the new `workerVersion` and `outdated`. A request that arrives
+while the old worker is stopping waits for that, and is answered by the new one. The database is committed
 first, so a core that dies at any point after it boots on the new virtualenv, and one that dies
 before it boots on the old. The old slot is deleted last.
 

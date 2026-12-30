@@ -86,7 +86,7 @@ export async function speakThrough(
     // An unknown engine before empty text, so a request wrong in both ways hears the first thing to fix.
     if (!engines.has(native.engine)) throw RhapsodeError.unknownEngine(native.engine, engines.ids());
     if (native.text.length === 0) throw new RhapsodeError('bad_request', '`text` is required and must be a non-empty string');
-    const { engineId, client, variant, claims, logger } = await resolve(servicesOf(request), native.engine, native.variant);
+    const { engineId, variant, claims, logger } = await resolve(servicesOf(request), native.engine, native.variant);
 
     options.refine?.(claims, variant);
     assertWithinCeiling(native.text, claims, DEFAULT_MAX_CHARACTERS);
@@ -101,7 +101,7 @@ export async function speakThrough(
         });
     }
 
-    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, () =>
+    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, client =>
         client.speak(
             {
                 text: ready.text,
@@ -128,14 +128,14 @@ export async function speakThrough(
  */
 export async function dialogueThrough(request: FastifyRequest, reply: FastifyReply, native: NativeDialogue): Promise<FastifyReply> {
     const gone = clientGone(reply);
-    const { engineId, client, variant, claims, logger } = await resolve(servicesOf(request), native.engine, native.variant);
+    const { engineId, variant, claims, logger } = await resolve(servicesOf(request), native.engine, native.variant);
     const ready = performableDialogue({ turns: native.turns, params: native.params }, claims, variant, DEFAULT_MAX_CHARACTERS);
 
     if (ready.dropped.cues.length > 0) {
         logger.debug('made the dialogue performable', { engine: engineId, variant, droppedCues: ready.dropped.cues });
     }
 
-    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, () =>
+    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, client =>
         client.dialogue(
             {
                 turns: ready.turns,
@@ -205,9 +205,9 @@ async function deliver(
         logger,
         gone,
     }: { engineId: string; variant: string; stream: boolean; keepAliveSeconds?: number; logger: Logger; gone: AbortSignal },
-    ask: () => Promise<SpokenResponse>,
+    ask: (client: WorkerClient) => Promise<SpokenResponse>,
 ): Promise<FastifyReply> {
-    const residency = request.container.get(ResidencyManager);
+    const { residency, workers } = servicesOf(request);
 
     let lease: ResidencyLease | undefined;
     let upstream;
@@ -215,7 +215,10 @@ async function deliver(
         // `gone` reaches both: out of the queue for a slot while waiting for one, and an aborted
         // request to the worker, which is what stops the synthesis, once there is one.
         lease = await residency.acquire(engineId, variant, { keepAliveSeconds }, gone);
-        upstream = await ask();
+        // Asked for again now that the lease holds the worker up. The one `resolve` read capabilities
+        // from may have been stopped since, by an eviction, an operator or a reinstall while this
+        // request queued, and its closed connection answered a request the new worker could have spoken.
+        upstream = await ask(await workers.client(engineId));
         if (!stream) {
             const answered = await sendBuffered(reply, upstream);
             lease.release();

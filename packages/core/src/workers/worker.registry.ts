@@ -16,6 +16,8 @@ import type { WorkerClient } from './worker.client.js';
 export class WorkerRegistry {
     private readonly handles = new Map<string, WorkerHandle>();
     private stopping?: Promise<void>;
+    /** Engines whose worker `forget` is still stopping, each settling once that engine is changed. */
+    private readonly forgetting = new Map<string, Promise<void>>();
 
     constructor(
         private readonly engines: EngineRegistry,
@@ -27,6 +29,9 @@ export class WorkerRegistry {
         const existing = this.handles.get(id);
         if (existing !== undefined) return existing;
 
+        if (this.forgetting.has(id)) {
+            throw new RhapsodeError('model_unavailable', `"${id}" is being removed or reinstalled, and its worker is still stopping`);
+        }
         const entry = this.engines.entry(id);
         if (entry === undefined) throw RhapsodeError.unknownEngine(id, this.engines.ids());
 
@@ -39,22 +44,45 @@ export class WorkerRegistry {
         return handle;
     }
 
-    /** Bring the process up if it is not, which is cheap. Loading a model is not, and is separate. */
+    /**
+     * Bring the process up if it is not, which is cheap. Loading a model is not, and is separate.
+     *
+     * One asked for while the engine is being removed or reinstalled waits for that to finish, which
+     * the drain grace bounds, and is then answered by what is true: the new worker, or no such engine.
+     */
     async client(id: string): Promise<WorkerClient> {
+        await this.forgetting.get(id);
         return this.handle(id).ensureUp();
     }
 
     /**
-     * Stop an engine's worker and drop its handle.
+     * Stop an engine's worker, drop its handle, and run `change` before anybody can have a new one.
      *
      * A handle captures the entry it was built from, so without this an engine reinstalled at
      * runtime would go on spawning the old command from the old virtualenv.
+     *
+     * `change` is what the caller does to the engine registry, and it is run here because stopping
+     * takes up to the drain grace. The handle is gone for all of it and the old entry is not, so any
+     * request in that window built a handle from the old entry: a worker started from a virtualenv
+     * about to be deleted, or one that outlived a reinstall and went on serving the old version. Not
+     * even a turn of the event loop may separate the two, so it cannot be the caller's next line.
      */
-    async forget(id: string): Promise<void> {
+    async forget(id: string, change: () => void = () => {}): Promise<void> {
         const handle = this.handles.get(id);
-        if (handle === undefined) return;
+        if (handle === undefined) {
+            change();
+            return;
+        }
         this.handles.delete(id);
-        await handle.stop('uninstall');
+        let settled!: () => void;
+        this.forgetting.set(id, new Promise<void>(fulfil => (settled = fulfil)));
+        try {
+            await handle.stop('uninstall');
+            change();
+        } finally {
+            this.forgetting.delete(id);
+            settled();
+        }
     }
 
     /**
