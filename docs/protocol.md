@@ -107,6 +107,13 @@ core's and ends in `SIGKILL`: a worker that took the verb and then hung is not a
 forever. A remote worker gets the verb and keeps its connection, because the process restarting is
 somebody else's supervisor's business and the core will want to talk to its replacement.
 
+**A worker that fails its handshake is stopped, not only given up on.** One that has not announced
+itself in time, prints something that is not the handshake line, or announces a contract or an
+engine the core cannot use is still running, and nothing else will ever stop it. The core ends it by
+the sequence above, `SIGTERM` and then `SIGKILL` after the grace period, before it answers the request
+that started it, and counts it as a restart as it counts a crash. Otherwise each request starts another
+beside the last, and a count that only sees exits never reaches the limit that would stop it trying.
+
 An exit the core did not ask for is a crash, and the core restarts it with backoff, holding the
 restart count against it. An exit that follows a `SIGTERM` or a `/terminate` is not, however it is
 timed: a worker that finishes draining a second after the core stopped waiting has done its job.

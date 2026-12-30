@@ -96,6 +96,8 @@ export class LocalWorkerHandle implements WorkerHandle {
     private starting: Promise<WorkerClient> | undefined;
     private wanted = false;
     private upSince: DateTime | undefined;
+    /** Why the core is ending a child that never came up, so that is what its exit is reported as. */
+    private failedStart: string | undefined;
     private readonly stderrRing: string[] = [];
 
     constructor(
@@ -123,6 +125,10 @@ export class LocalWorkerHandle implements WorkerHandle {
         }
 
         this.wanted = true;
+        // Whatever an earlier process earned by staying up is not this one's. Left set, an engine that
+        // ran for an hour and then could not start again had its count decayed at every failed start,
+        // and the circuit never opened.
+        this.upSince = undefined;
         this.onState({ process: 'starting', restarts: this.restarts });
 
         const socketPath = await this.allocateSocket();
@@ -158,14 +164,51 @@ export class LocalWorkerHandle implements WorkerHandle {
         // whose problems are not the core's to die of.
         child.on('error', error => this.logger.warn('worker process error', { engine: this.id, error }));
 
-        const handshake = await this.awaitHandshake(child);
-        this.checkContract(handshake);
+        let handshake;
+        try {
+            handshake = await this.awaitHandshake(child);
+            this.checkContract(handshake);
+        } catch (error) {
+            await this.abandon(child, error);
+            throw error;
+        }
 
         this.client = new WorkerClient({ socketPath });
         this.upSince = DateTime.utc();
         this.onState({ process: 'up', restarts: this.restarts });
         this.logger.info('worker up', { engine: this.id, pid: child.pid, listen: handshake.listen });
         return this.client;
+    }
+
+    /**
+     * End a child that failed to start and is still running. § 2.
+     *
+     * One that exited or never spawned has nothing left to end. One that timed out, printed something
+     * else or speaks the wrong contract is alive, and used to be left that way: the next request
+     * spawned another over the top of it, nothing held the first any more, and since the restart count
+     * only counts exits the circuit never opened. A worker with a chatty import leaked a process per
+     * request.
+     *
+     * Waited for, so that `starting` stays set and no second child is spawned beside the first. Its
+     * exit then counts against the engine through `onExit`, like any other.
+     */
+    private async abandon(child: ChildProcess, cause: unknown): Promise<void> {
+        if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+
+        const socketPath = this.socketPath;
+        this.failedStart = cause instanceof Error ? cause.message : String(cause);
+        const exited = once(child, 'exit');
+        const kill = setTimeout(() => child.kill('SIGKILL'), this.options.drainGraceMs);
+        kill.unref();
+        try {
+            child.kill('SIGTERM');
+            await exited;
+        } finally {
+            clearTimeout(kill);
+            this.failedStart = undefined;
+        }
+        // It may have bound its socket before it failed, and one killed outright removed nothing.
+        if (socketPath !== undefined) await unlink(socketPath).catch(() => {});
     }
 
     /**
@@ -311,7 +354,7 @@ export class LocalWorkerHandle implements WorkerHandle {
         if (stableFor > this.options.restartDecaySeconds) this.restarts = 0;
 
         this.restarts += 1;
-        this.lastError = `exited ${code ?? signal}: ${summarise(this.stderrRing)}`;
+        this.lastError = this.failedStart ?? `exited ${code ?? signal}: ${summarise(this.stderrRing)}`;
         this.onState({
             process: this.restarts >= this.options.maxRestarts ? 'failed' : 'down',
             lastError: this.lastError,
