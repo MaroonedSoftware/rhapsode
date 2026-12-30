@@ -194,7 +194,12 @@ export type SettingsInstallPatch = z.infer<typeof SettingsInstallPatch>;
  * generated from [SettingsManagementPatch](../../../../contracts/rhapsode.public.ck)
  */
 export const SettingsManagementPatch = z.strictObject({
-    token: z.string().nullable().optional().describe('Empty is no token, even where the file has one.'),
+    token: z
+        .string()
+        .regex(/^(.{16,})?$/)
+        .nullable()
+        .optional()
+        .describe('At least 16 characters. Empty is no token, even where the file has one.'),
     origins: z.array(z.string()).nullable().optional().describe("The whole list, replacing the file's rather than adding to it."),
 });
 export type SettingsManagementPatch = z.infer<typeof SettingsManagementPatch>;

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import sys
+import types
 from pathlib import Path
 
 import pytest
 
-from rhapsode_worker import ReferenceCache
+from rhapsode_worker import BadRequest, ReferenceCache, check_reference_length
 
 
 class Analyser:
@@ -115,3 +117,32 @@ def test_an_analysis_that_is_none_is_still_kept(tmp_path: Path) -> None:
 def test_a_cache_that_keeps_nothing_is_refused() -> None:
     with pytest.raises(ValueError, match="at least one"):
         ReferenceCache(0)
+
+
+class TestLength:
+    """Against a stand-in for soundfile, which the SDK does not depend on."""
+
+    @pytest.fixture(autouse=True)
+    def soundfile(self, monkeypatch: pytest.MonkeyPatch) -> types.SimpleNamespace:
+        fake = types.SimpleNamespace(
+            info=lambda _source: types.SimpleNamespace(frames=48_000 * 20, samplerate=48_000)
+        )
+        monkeypatch.setitem(sys.modules, "soundfile", fake)  # type: ignore[arg-type]
+        return fake
+
+    def test_a_clip_as_long_as_it_may_be_is_taken(self) -> None:
+        check_reference_length(b"clip", 20.0)
+
+    def test_a_longer_one_is_refused_with_the_engines_advice(self) -> None:
+        with pytest.raises(
+            BadRequest, match=r"is 20\.0 s, and this engine takes at most 10 s; shorter is better"
+        ):
+            check_reference_length(b"clip", 10.0, "; shorter is better")
+
+    @pytest.mark.parametrize("rate", [0, None])
+    def test_a_header_that_makes_no_sense_is_unreadable(
+        self, soundfile: types.SimpleNamespace, rate: int | None
+    ) -> None:
+        soundfile.info = lambda _source: types.SimpleNamespace(frames=1, samplerate=rate)
+        with pytest.raises(BadRequest, match="could not be read"):
+            check_reference_length(b"clip", 10.0)

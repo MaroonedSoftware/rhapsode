@@ -26,6 +26,12 @@ CONTIGUOUS_STRIDE = (256, 256, 1)
 
 SUFFIX = ".npz"
 
+#: The most a voicepack's members may unpack to. The tensor is 522,240 bytes, 523,264 in the `v0` packs
+#: with their extra row; the pickle of one is about 250. A zip says how big each member is before it is
+#: read, and deflate reaches a thousand to one, so a 25 MB upload can say 25 GB.
+LONGEST_STORAGE = 1024 * 1024
+LONGEST_PICKLE = 64 * 1024
+
 #: Every global a voicepack's pickle may name. Anything else is refused before a byte of the tensor is
 #: read, because a pickle that names another global is not a voicepack whatever else it is.
 VOICEPACK_GLOBALS = frozenset(
@@ -84,13 +90,13 @@ def _read_voicepack(data: bytes) -> Any:
         if len(pickles) != 1:
             raise BadRequest("not a torch voicepack: it has no single data.pkl")
         prefix = pickles[0][: -len("data.pkl")]
-        key, numel, offset, shape, stride = _tensor_layout(archive.read(pickles[0]))
+        key, numel, offset, shape, stride = _tensor_layout(_member(archive, pickles[0], LONGEST_PICKLE))
 
         if f"{prefix}byteorder" in archive.namelist():
-            order = archive.read(f"{prefix}byteorder").decode().strip()
+            order = _member(archive, f"{prefix}byteorder", LONGEST_PICKLE).decode().strip()
             if order != "little":
                 raise BadRequest(f"the voicepack is {order}-endian, and only little-endian is read")
-        storage = archive.read(f"{prefix}data/{key}")
+        storage = _member(archive, f"{prefix}data/{key}", LONGEST_STORAGE)
     except (zipfile.BadZipFile, KeyError) as error:
         raise BadRequest(f"not a torch voicepack: {error}") from None
 
@@ -104,6 +110,14 @@ def _read_voicepack(data: bytes) -> Any:
 
     values = np.frombuffer(storage, dtype="<f4", count=count, offset=offset * 4)
     return values.reshape(SHAPE).astype(np.float32)
+
+
+def _member(archive: zipfile.ZipFile, name: str, longest: int) -> bytes:
+    """One member, unless it says it is bigger than it could be. zipfile reads no more than it says."""
+    size = archive.getinfo(name).file_size
+    if size > longest:
+        raise BadRequest(f"not a torch voicepack: its {name} unpacks to {size} bytes")
+    return archive.read(name)
 
 
 def _tensor_layout(pickled: bytes) -> tuple[str, int, int, tuple[int, ...], tuple[int, ...]]:

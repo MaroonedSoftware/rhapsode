@@ -20,7 +20,7 @@ The server (`@rhapsode/core`, `rhapsode`), the Python worker SDK (`rhapsode-work
 this repository, the SDK and contract packages, the web page and the published Docker images.
 
 The management API installs and runs code, which is its purpose. Its guard is the management token
-and the origin check in `docs/protocol.md` § 10; a way around either is in scope, while "a caller
-holding the token can install an engine" is not. The same goes for the weights an engine downloads:
-the catalog records where they come from, and a model behaving as its publisher trained it is not a
-vulnerability in Rhapsode.
+and the origin and host checks in `docs/protocol.md` § 10; a way around any of them is in scope,
+while "a caller holding the token can install an engine" is not. The same goes for the weights an
+engine downloads: the catalog records where they come from, and a model behaving as its publisher
+trained it is not a vulnerability in Rhapsode.

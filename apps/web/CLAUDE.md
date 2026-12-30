@@ -59,7 +59,9 @@ declares refusals goes through it.
 **A job's events are read with `EventSource`, not the SDK**, whose method reads the whole body and
 cannot return while the stream is open. `src/api/job.feed.ts` folds the events into what the page
 draws (the output exists nowhere else) and closes the stream on the job's last event, a `progress`
-that is no longer `running`. The core leaves the stream open on purpose.
+that is no longer `running`. The core leaves the stream open on purpose. `EventSource` reconnects
+from a dropped connection and not from an answer that is not a 200, so on `readyState` `CLOSED` the
+feed reads the job again and opens a new stream only while the job is still going.
 
 **Every query key is in `src/api/query.keys.ts`.** A job starting or ending invalidates the catalog
 and the job list rather than patching them: the core is their only writer.

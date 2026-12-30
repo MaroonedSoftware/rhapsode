@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
 import type { RhapsodeConfig } from '@rhapsode/core';
@@ -49,4 +49,10 @@ export const starterConfig = (port: number, venv: string): RhapsodeConfig => ({
     engines: { tone: { venv } },
 });
 
-export const renderConfig = (config: RhapsodeConfig): string => `${JSON.stringify(config, undefined, 4)}\n`;
+/**
+ * Write a checkout's first config, readable by its owner alone. It holds no secret yet, and
+ * `management.token` goes in the same file later, by hand, when nobody thinks to look at its mode.
+ * 0600 is what the Docker entrypoint gives the one it seeds.
+ */
+export const writeConfig = (path: string, config: RhapsodeConfig): void =>
+    writeFileSync(path, `${JSON.stringify(config, undefined, 4)}\n`, { mode: 0o600 });

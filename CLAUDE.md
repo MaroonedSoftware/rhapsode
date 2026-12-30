@@ -42,6 +42,8 @@ pnpm build && pnpm test
 node scripts/python.mjs test        # the Python half alone
 pnpm wizard doctor                  # what is wrong with this checkout, and --fix for what it can mend
 pnpm wizard install kokoro          # with the server running: install an engine through its API
+pnpm wizard uninstall kokoro        # remove an engine: its worker and virtualenv go, its weights stay
+pnpm wizard voices list kokoro      # an engine's voices; `clone`, `blend` and `delete` change them
 pnpm wizard ps                      # what is loaded, how big it is and when it expires
 pnpm wizard unload kokoro           # give that model's memory back now
 pnpm wizard settings                # every setting and where it came from; `settings <key> <value>` changes one

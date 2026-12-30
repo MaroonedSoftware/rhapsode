@@ -33,6 +33,13 @@ const SAMPLE = 'Right, that was The Verve Pipe. [laugh] Nobody warned me about t
 /** How long a request runs before the page says why: a first request loads the model. */
 const SLOW_MS = 3000;
 
+/** What was last spoken, with the URL the player reads it from. */
+interface Played {
+    url: string;
+    bytes: number;
+    milliseconds: number;
+}
+
 export interface TryPanelProps {
     engine: string;
     defaultVariant?: string;
@@ -53,7 +60,9 @@ export function TryPanel({ engine, defaultVariant }: TryPanelProps) {
 
     return (
         <Controls
-            key={initial}
+            // The engine and never `initial`: every speak refetches `current`, so a key made of it
+            // remounted the panel on the variant just spoken, losing the line and cutting off its audio.
+            key={engine}
             engine={engine}
             variants={variants}
             initial={initial}
@@ -79,7 +88,7 @@ interface ControlsProps {
 function Controls({ engine, variants, initial, voices, voicesPending, voicesError, current }: ControlsProps) {
     const speak = useSpeak();
     const converse = useDialogue();
-    const [variant, setVariant] = useState(initial);
+    const [chosen, setVariant] = useState(initial);
     const [mode, setMode] = useState<'line' | 'dialogue'>('line');
     const [turns, setTurns] = useState<EditedTurn[]>(SAMPLE_TURNS);
     const [speakerVoices, setSpeakerVoices] = useState<Record<number, string>>({});
@@ -89,12 +98,14 @@ function Controls({ engine, variants, initial, voices, voicesPending, voicesErro
     const [dials, setDials] = useState<Record<string, number>>({});
     const [language, setLanguage] = useState<string | undefined>(undefined);
     const [seed, setSeed] = useState<number | undefined>(undefined);
-    const [played, setPlayed] = useState<Spoken | undefined>(undefined);
+    const [played, setPlayed] = useState<Played | undefined>(undefined);
     const [slow, setSlow] = useState(false);
     // The visible headings name the controls under them, so a screen reader hears the same words.
     const ids = { mode: useId(), delivery: useId(), line: useId() };
     const textarea = useRef<HTMLTextAreaElement>(null);
 
+    // A refetch can bring a document without the chosen build, as after a reinstall.
+    const variant = chosen in variants ? chosen : initial;
     const claims = variants[variant]!;
     const languages = claims.languages ?? [];
     // A worker from before variants said whether they clone leaves it to `current`, when loaded. § 4.
@@ -152,7 +163,8 @@ function Controls({ engine, variants, initial, voices, voicesPending, voicesErro
         setSlow(false);
         const timer = setTimeout(() => setSlow(true), SLOW_MS);
         const settle = {
-            onSuccess: (spoken: Spoken) => setPlayed(spoken),
+            // Not called once the panel has gone, so a URL made here always has the effect above to revoke it.
+            onSuccess: ({ audio, milliseconds }: Spoken) => setPlayed({ url: URL.createObjectURL(audio), bytes: audio.size, milliseconds }),
             onSettled: () => {
                 clearTimeout(timer);
                 setSlow(false);

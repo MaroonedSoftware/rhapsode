@@ -45,6 +45,8 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "workers": {
         // Keep this short. A unix socket path is limited to about 100 bytes and the failure is an
         // opaque EINVAL at bind time; rhapsode checks the length and refuses with a better message.
+        // It must belong to the user the server runs as and be closed to everybody else (chmod 700),
+        // or no engine starts. Under systemd, RuntimeDirectory=rhapsode needs RuntimeDirectoryMode=0700.
         "socketDir": "/run/rhapsode",
         // Each local worker keeps its cloned voices in <voiceDir>/<engine>. An engine's own `env`
         // can name RHAPSODE_VOICE_DIR instead. Default ~/.rhapsode/voices.
@@ -58,10 +60,11 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "management": {
         // Without this, the install routes answer loopback callers only. With it, a caller
         // presenting it as a bearer token is admitted from anywhere. Those routes run pip, so treat
-        // this as a root password for the box.
+        // this as a root password for the box: 16 characters or more, from `openssl rand -base64 32`.
         "token": null,
         // Browser origins, besides this machine's own, whose pages may call the install routes.
-        // A page from anywhere else is refused, token or not.
+        // A page from anywhere else is refused, token or not. Their hosts are also the names, besides
+        // localhost and any IP address, that a caller without the token may address this box by.
         "origins": []
     },
 
@@ -97,6 +100,9 @@ exception: the file's entry for an engine wins over the one an install recorded 
 }
 ```
 
+The server checks this file when it starts and does not start on a value it cannot use, or on a key it
+does not know: the message names each one. Leave a setting out, or write `null`, for its default.
+
 An engine entry with a `venv` is local and gets a process; one with a `url` is remote and does not.
 That is the only difference, and everything above the transport is the same code.
 
@@ -131,6 +137,10 @@ releases a version with Nano in it.
 An engine's weights normally arrive on its first load, which for Chatterbox's `turbo` means a first
 `/speak` that waits about 75 seconds on a 3.8 GB download, and for Kokoro's `fp16` 205 MB. `POST /engines/{id}/pull` (or the wizard's
 offer to pull) downloads them ahead of time, without loading anything.
+
+`pnpm wizard uninstall kokoro`, or **Uninstall** on the web page, removes an engine the server
+installed. The wizard asks first, and a script has to pass `--yes`. An engine with a job running is
+refused until the job ends.
 
 Uninstalling removes the virtualenv and leaves downloaded weights where the engine put them.
 Chatterbox's are in `~/.cache/huggingface`, 9.7 GB for all three variants. Kokoro's are in
@@ -429,7 +439,8 @@ installed into the old virtualenv by hand, such as Orpheus's `[llama]` extra abo
 
 An engine whose weights may not be used commercially is reinstalled without asking while the
 catalog names the licence its install accepted. If an upgrade relicensed the weights, "Reinstall
-all" skips it and says so, and its own Reinstall button shows the new licence first. An engine
+all" skips it and says so, and its own Reinstall button shows the new licence and asks. The same goes
+for weights that moved from one commercial licence to another. An engine
 installed by a release that recorded no acceptance asks once. A voice cloned into `/config/voices`
 is untouched either way.
 
@@ -532,6 +543,12 @@ That makes the page's port the key to the install routes, which run pip, and it 
 publishes both ports on `127.0.0.1` only. Publishing the page to your LAN gives everyone on it that
 key. The API port without the page is safe to widen: installs there still need the token.
 
+The page's port answers `/api`'s management routes only on names it knows, because a page on a name
+pointed at this machine could otherwise read them with the proxy's token: `localhost`, any IP address,
+and the hosts in `management.origins`. So `curl http://tower:8081/api/installs` is refused until
+`http://tower:8081` is listed, and works by address without it. Another proxy in front of this one
+must pass the browser's `Host` on, as Caddy does and nginx does with `proxy_set_header Host $http_host`.
+
 The wizard installs through the page's proxy, with no token on the host:
 
 ```bash
@@ -616,6 +633,19 @@ A cloned voice is a reference clip in the engine's voice store, `<workers.voiceD
 no copy and no list of its own. Back that directory up if the voices matter; deleting a clip there
 deletes the voice. Cloning and deleting answer this machine only, like installing, and a clip is
 limited to 25 MB. `docs/protocol.md` § 7 has the rules.
+
+The web page's Try panel makes, blends and deletes voices, and so does the wizard:
+
+```bash
+pnpm wizard voices list chatterbox
+pnpm wizard voices clone chatterbox narrator_03 clip.wav --label "Narrator 03"
+pnpm wizard voices blend kokoro host "af_bella(2)+af_sky(1)"
+pnpm wizard voices delete chatterbox narrator_03
+```
+
+An engine that clones by continuing from the clip, such as Dia, also needs `--transcript` with the
+words spoken in it. Cloning or blending to an id that exists replaces that voice without asking.
+Deleting asks first, and a script has to pass `--yes`.
 
 Kokoro keeps a created voice as `<id>.npz` in the same store, the style vector itself, whether it
 came from a blend or an upload. A blend is resolved when it is made, so deleting a voice it was mixed
@@ -720,7 +750,7 @@ behind: see "Upgrading" above. Both are absent for a remote engine, which has no
 
 `GET /update` is the one to poll for a release, once a day or less: it answers `updateAvailable`
 without waiting on GitHub. From a checkout, `pnpm wizard update --exit-code` exits 2 when a release
-is out or an engine is behind, for a monitor that wants a status rather than JSON.
+is out or an engine is behind, and 1 when it could not find out, for a monitor that wants a status rather than JSON.
 
 `residency.waiting` above zero with `blockedBy` set is the case that looks like a hang and is not: at
 `maxResidentModels: 1`, a five-minute synthesis on one engine makes a request for another wait. It

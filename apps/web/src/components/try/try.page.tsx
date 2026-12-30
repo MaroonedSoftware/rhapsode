@@ -39,7 +39,8 @@ export function TryPage({ engine }: { engine?: string }) {
                     ) : undefined
                 }
             />
-            {engines.isPending ? (
+            {/* The catalog names the default variant, which the panel reads once as it opens. */}
+            {engines.isPending || catalog.isPending ? (
                 <PageSkeleton variant="card" />
             ) : engines.isError ? (
                 <ErrorAlert title="The engines did not load" error={engines.error} fallback="The rhapsode server did not answer." />

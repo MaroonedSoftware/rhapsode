@@ -98,11 +98,12 @@ export function JobPanel({ jobId, onWarm }: { jobId: string; onWarm?: (engine: s
     const data = job.data;
     const name = engineName(data.engine);
     const title = jobTitle(data, name);
-    const current = feed.progress?.phase ?? data.step;
+    const finished = data.state === 'succeeded' || data.state === 'failed';
+    // The stream is ahead of the job while it runs, and behind it once the job ended unheard.
+    const current = finished ? (data.step ?? feed.progress?.phase) : (feed.progress?.phase ?? data.step);
     const steps = stepsOf(data, current);
     const warmed = current === 'warm';
     const index = steps.findIndex(entry => entry.step === current);
-    const finished = data.state === 'succeeded' || data.state === 'failed';
     const active = data.state === 'succeeded' ? steps.length : Math.max(0, index);
     const badge = jobBadge(data);
     const noFetch = isNothingToFetch(data);

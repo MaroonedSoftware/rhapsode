@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, stat, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -413,6 +413,7 @@ export class LocalWorkerHandle implements WorkerHandle {
     private async allocateSocket(): Promise<string> {
         const directory = this.options.socketDir ?? defaultSocketDir();
         await mkdir(directory, { recursive: true, mode: 0o700 });
+        await refuseSharedDirectory(directory);
 
         // The random suffix stops a restarted worker colliding with a socket its predecessor has
         // not finished releasing.
@@ -432,6 +433,35 @@ export class LocalWorkerHandle implements WorkerHandle {
         if (this.socketPath === undefined) return;
         await unlink(this.socketPath).catch(() => {});
         this.socketPath = undefined;
+    }
+}
+
+/**
+ * Refuse a socket directory that is not this user's alone. protocol.md § 2.
+ *
+ * The default is a predictable name in a shared temp directory, and a recursive `mkdir` succeeds just
+ * as well when somebody else made it first. Whoever owns the directory can replace a socket in it,
+ * whatever the socket's own mode, and take every request the core sends that worker.
+ */
+export async function refuseSharedDirectory(directory: string, uid = process.getuid?.()): Promise<void> {
+    if (uid === undefined) return;
+    // The entry itself as well as what it leads to: a link another user owns can be pointed at a good
+    // directory now and at theirs later.
+    const [entry, target] = await Promise.all([lstat(directory), stat(directory)]);
+    if (entry.uid !== uid || target.uid !== uid) {
+        throw new RhapsodeError(
+            'internal',
+            `the socket directory ${directory} belongs to another user, who could take over its sockets. ` +
+                `Remove it, or set workers.socketDir to a directory of this user's own.`,
+        );
+    }
+    const mode = target.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+        throw new RhapsodeError(
+            'internal',
+            `the socket directory ${directory} is open to other users (mode ${mode.toString(8).padStart(4, '0')}). ` +
+                `Run \`chmod 700 ${directory}\`, or set workers.socketDir to another directory.`,
+        );
     }
 }
 

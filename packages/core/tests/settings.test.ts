@@ -81,7 +81,7 @@ describe('GET /settings', () => {
         const app = await start({ management: { token: 's3cret-from-the-file' } });
         const response = await app.inject({ method: 'GET', url: '/settings', headers: { authorization: 'Bearer s3cret-from-the-file' } });
 
-        expect(response.body).not.toContain('s3cret');
+        expect(response.body).not.toContain('s3cret-from-the-file');
         expect(Settings.parse(response.json()).values.management.tokenSet).toBe(true);
     });
 
@@ -112,11 +112,11 @@ describe('GET /settings', () => {
     });
 
     it('shows a change waiting for a restart as saved, and the old value as the one in use', async () => {
-        const app = await start({ server: { port: 9000 }, management: { token: 'old-token' } });
+        const app = await start({ server: { port: 9000 }, management: { token: 'old-token-from-the-file' } });
         // What a PATCH will do once the server is running: write the database and leave the process.
         const { store } = await loadSettings(join(dir, 'rhapsode.config.json'));
         store.setSetting('server.port', 9100);
-        store.setSetting('management.token', 'new-token');
+        store.setSetting('management.token', 'new-token-from-a-patch');
         store.close();
 
         const response = await app.inject({ method: 'GET', url: '/settings' });
@@ -126,7 +126,7 @@ describe('GET /settings', () => {
         expect(field(settings, 'server.port')).toMatchObject({ source: 'database', saved: 9100 });
         // The token is compared and never shown, the waiting one included.
         expect(field(settings, 'management.token')).toMatchObject({ source: 'database', saved: true });
-        expect(response.body).not.toContain('new-token');
+        expect(response.body).not.toContain('new-token-from-a-patch');
         // Nothing else is waiting: a setting nobody changed is never reported as a change.
         expect(settings.fields.filter(entry => entry.saved !== undefined).map(entry => entry.key)).toEqual(['server.port', 'management.token']);
     });
@@ -276,10 +276,10 @@ describe('PATCH /settings', () => {
     });
 
     describe('a change that would lock its caller out', () => {
-        const remote = { authorization: 'Bearer s3cret' };
+        const remote = { authorization: 'Bearer s3cret-from-the-file' };
 
         it('is refused when a caller on another machine would leave the server with no token', async () => {
-            const app = await start({}, { 'management.token': 's3cret' });
+            const app = await start({}, { 'management.token': 's3cret-from-the-file' });
 
             const response = await patch(app, { management: { token: null } }, remote, '10.0.0.5');
 
@@ -289,27 +289,35 @@ describe('PATCH /settings', () => {
         });
 
         it('is refused for an empty token too, which is none', async () => {
-            const app = await start({ management: { token: 's3cret' } });
+            const app = await start({ management: { token: 's3cret-from-the-file' } });
 
             expect((await patch(app, { management: { token: '' } }, remote, '10.0.0.5')).statusCode).toBe(409);
         });
 
         it('is allowed at the machine itself, which the guard admits without one', async () => {
-            const app = await start({ management: { token: 's3cret' } });
+            const app = await start({ management: { token: 's3cret-from-the-file' } });
 
             const settings = Settings.parse((await patch(app, { management: { token: '' } })).json());
 
             expect(field(settings, 'management.token')).toMatchObject({ source: 'database', saved: true });
         });
 
-        it('allows a caller on another machine to replace the token, which it then knows', async () => {
-            const app = await start({ management: { token: 's3cret' } });
+        it('is refused for a token under 16 characters, saying so', async () => {
+            const app = await start({ management: { token: 's3cret-from-the-file' } });
 
-            expect((await patch(app, { management: { token: 'n3w' } }, remote, '10.0.0.5')).statusCode).toBe(200);
+            const response = await patch(app, { management: { token: 'fifteen-charact' } });
+            expect(response.statusCode).toBe(400);
+            expect(response.body).toContain('management.token: shorter than 16 characters');
+        });
+
+        it('allows a caller on another machine to replace the token, which it then knows', async () => {
+            const app = await start({ management: { token: 's3cret-from-the-file' } });
+
+            expect((await patch(app, { management: { token: 'n3w-from-a-remote-caller' } }, remote, '10.0.0.5')).statusCode).toBe(200);
         });
 
         it('is refused when a page would leave its own origin out of the list', async () => {
-            const app = await start({ management: { token: 's3cret', origins: ['http://tower:8081'] } });
+            const app = await start({ management: { token: 's3cret-from-the-file', origins: ['http://tower:8081'] } });
             const page = { ...remote, origin: 'http://tower:8081' };
 
             expect((await patch(app, { management: { origins: [] } }, page, '10.0.0.5')).statusCode).toBe(409);

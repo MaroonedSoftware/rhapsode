@@ -202,6 +202,8 @@ export interface ErrorDetail {
         | 'conflict';
     message: string;
     retryable: boolean;
+    /** The weights licence to show somebody and send as `accept`. Core only. § 10. */
+    acceptLicense?: string;
 }
 
 /**

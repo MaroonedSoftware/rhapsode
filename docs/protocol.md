@@ -68,6 +68,15 @@ RHAPSODE_WORKER_CONTRACT=1
 at the highest version it supports that is not above it, and says which in the handshake. §9 has the
 rest.
 
+**The directory a Unix socket goes in must be this user's alone**: owned by the uid the core runs as,
+mode `0700` or tighter, and a symbolic link to it owned by that uid too. The core and the worker SDK
+each create it that way when it is missing and refuse to start the worker when it is anything else,
+saying which. The default is `rhapsode-<uid>` in the system's temporary directory, a predictable name in
+a place anybody can write, and creating a directory that is already there succeeds without a word. Whoever
+made it first can replace any socket in it, whatever the socket's own mode, and answer for the worker.
+An operator who names `workers.socketDir` is held to the same rule: under systemd that is
+`RuntimeDirectoryMode=0700`, because the default is `0755`.
+
 ### Handshake
 
 **The worker prints exactly one JSON line to stdout when it is bound and ready, and nothing else to
@@ -700,6 +709,9 @@ a caller that conflates them either retries a permanent failure forever or disca
 have succeeded on the next pass. A cold start that ran out of its budget is `model_unavailable`, and
 a client that understands that keeps the job rather than writing it off.
 
+**One refusal carries a fourth field.** `acceptLicense` names the weights licence an install or a
+reinstall has to accept (§ 10), and is absent from every other error. Only the core sends it.
+
 **A worker that exits with a status before its handshake has refused to start**, and that is
 `internal`. It has not loaded a model yet, since the handshake comes first, so whatever stopped it
 stops the next attempt too: Breeze TTS 2 on a Mac exits 1 saying it needs an NVIDIA card, and was
@@ -823,7 +835,16 @@ stop being true here.
 - **The residency lease is held for the whole session**, from `start` to the socket closing, so the
   model is not evicted between two sentences of one answer. A session that sends nothing for 60
   seconds while nothing is being spoken is closed as `bad_request`, because a client that vanished
-  without closing the socket would otherwise hold the lease for good.
+  without closing the socket would otherwise hold the lease for good. The wait between `start` and
+  `ready` does not count: queueing for the card and loading a model are the server's time, and a load
+  of over a minute used to end the session before it began.
+- **At most 100,000 characters may be waiting to be spoken**, and a text frame that takes a session past
+  that ends it as `bad_request`. Text arrives far faster than it can be said and the core holds all of
+  it, so without a number one socket could fill the core's memory. It is about an hour and a half of
+  speech, several times the longest answer a model writes. A caller with more, a book say, sends the
+  next part as `spoken` frames say the last is done. One frame is at most 1 MiB, which is that many
+  characters with every one of them escaped, and so are all the frames sent while `start` is still
+  waiting, together. A larger frame closes the socket with WebSocket's own code for it, 1009.
 - **Every error ends the session.** It arrives as `{ "type": "error", "error": { code, message,
   retryable } }`, the envelope of § 6, and the server closes the socket after it. Audio already sent
   stays sent; a client that needs all or nothing wants `/speak`. An unknown voice, for instance, is
@@ -940,6 +961,15 @@ no copy, so a clip costs the core no memory and no disk. It refuses a body over 
 `bad_request`: a usable reference is 5 to 20 seconds, which is under 1 MB of 24 kHz mono WAV and
 under 6 MB of 48 kHz stereo at 24 bits, so the cap is generous for any clip and small enough that a
 single request cannot fill a disk.
+
+**An engine says how long a clip it takes, and refuses a longer one from the file's header, before
+decoding it.** The 25 MB is of file, and a compressed file is not the size of its audio: the same 25 MB
+of FLAC silence is about two days of it, so decoding a clip to find out that it is too long is the thing
+the check is there to prevent. A clip over the limit, or one whose header cannot be read, is
+`bad_request`, and leaves a voice it was to replace as it was. Dia, Fish and Breeze take 20 seconds,
+because a longer reference uses up the room they have to speak in; Chatterbox and StyleTTS 2 take the
+top of the range `current.cloning.referenceSeconds` declares, also 20. The same holds for any container an
+engine unpacks: Kokoro reads a voicepack's members only once each says it is no bigger than a voice.
 
 **Creating and deleting a voice are management routes** (§ 10): they write files on the box, so the
 same guard applies and a page from another machine is refused. Listing voices and hearing a preview
@@ -1441,6 +1471,16 @@ what one is built on.
 anywhere. Everything else gets `forbidden`. `GET /catalog` is the exception and answers everybody,
 because it only reads and the licences in it are the thing § 4 promises before install.
 
+**A token is at least 16 characters**, wherever it is written; empty means no token. One character used
+to be accepted, and admitted anybody on the network who tried a few dozen. Nothing limits how fast a
+caller may guess, so the length has to do it alone: 16 characters is 64 bits even when they are only
+hex digits, which is out of reach of guessing over a network, and it is short enough that no token
+anybody generated is refused. Length is all a server can check. It cannot tell a random string from a
+phrase, so generate one: `openssl rand -base64 32`. A shorter token in the config file stops the start,
+as any value the file may not hold does (below). One an earlier version saved in the state database is
+cleared at the start with a warning instead, because nobody can edit that without a server running; the
+file's token then applies, or none, which admits this machine only.
+
 The reason is that the server has no other authentication and binds every interface by default,
 and an install runs pip. A management route open to the LAN is remote code execution for anyone on
 it. The speech routes stay open because the worst a stranger can do with them is make it talk.
@@ -1451,9 +1491,31 @@ cross-site `POST /engines/tone/install` from `Origin: https://evil.example` was 
 `202` and installing. So a request carrying an `Origin` is refused unless that origin is this
 machine's own (`localhost`, `127.0.0.1`, `[::1]`, any port) or is listed in `management.origins`,
 and that holds with a valid token too. A browser attaches `Origin` to every cross-site request and
-every `POST`, and a page cannot forge it, which is also what defeats DNS rebinding: a rebound page's
-origin is still the attacker's hostname. Clients that are not browsers send no `Origin` and are
-judged on the rest.
+every `POST`, and a page cannot forge it, so a page whose name has been rebound to this machine cannot
+write either: its origin is still the attacker's hostname. Clients that are not browsers send no
+`Origin` and are judged on the rest.
+
+**A request counts as sent to the name it was sent to.** `Origin` does not stop DNS rebinding on its
+own, because a same-origin `GET` carries none. A page on `http://evil.example:8080` whose name is then
+pointed at `127.0.0.1` is same-origin with the core as far as the browser knows, so it could read
+`/settings`, every job and its events, and through the Docker image's page port it did so with the
+token that proxy attaches. The `Host` it sends is still `evil.example`. So a request is refused unless
+its `Host`, and its `X-Forwarded-Host` where a proxy sent one, is one of these, on any port:
+
+- `localhost`, or any IP address. Rebinding changes what a name resolves to, and an address is not a
+  name, so refusing addresses would refuse a page opened as `http://192.168.1.5:8081` and stop nothing.
+- The host of an origin in `management.origins`.
+
+A caller that presents the token itself, with no `X-Forwarded-Host`, may use any name: a page cannot
+know the token, so whoever holds it is not one, and a script with the token reaches the box by its LAN
+name without being listed. A token that arrives through a proxy may be the proxy's own, so there the
+name is checked. **A proxy that attaches the token must send `X-Forwarded-Host`, replacing whatever
+the request carried**, or the core cannot tell what the browser asked for; the image's does.
+
+**Whatever serves the web page must forbid framing it**, with `Content-Security-Policy: frame-ancestors
+'none'`, as the image's nginx does on every response. In a frame on somebody else's site the page is
+still itself: its requests carry its own origin and name, so nothing above can tell that the click on
+Install was drawn by another page laid over it.
 
 **A proxy on this machine does not make its clients local.** The web app's dev server and nginx
 both connect from loopback, and without this rule a web app served to the LAN would hand the LAN
@@ -1553,11 +1615,23 @@ Everything else waits for the next start, for a reason each:
 - `log.level` and `server.shutdownGraceMs` are read once, when the server is built.
 
 **Refusals.** A value out of range is `bad_request`, naming the setting: a port outside 1 to 65535,
-a keep-alive below `-1`, a `maxResidentModels` below 1, a negative wait or grace, a `log.level`
+a keep-alive below `-1`, a `management.token` under 16 characters,
+a `maxResidentModels` below 1, a negative wait or grace, a `log.level`
 outside `error`, `warn`, `info`, `debug`, `trace`, an origin that is not an absolute `http` or `https` origin
 with nothing after the host and port. A per-engine setting for an engine that is not in the registry
 is `unknown_engine`. The contract's numbers are coerced, as its booleans are (§ 10, "Installing"),
 so `"8080"` is read as 8080; `null` is not a number and always means "clear".
+
+**The operator's file is held to the same rules, at the start.** A value `PATCH /settings` would refuse,
+or a key it does not know, stops the core from starting, with a message naming the file and every key
+that is wrong. Numbers and booleans are coerced as a patch's are. The file used to be believed
+instead, and a mistake in it surfaced wherever the value was first used, or did not: `management.origins`
+written as a string rather than a list turned the check that keeps foreign pages out (above) into a
+substring search, which admitted `http://tower` where `http://tower:8081` was meant. A server that
+does not start is noticed. Three things the file may hold and a patch may not: `null`, which means "not
+set", `residency.idleUnloadSeconds` and `residency.idleTerminateSeconds`, which
+`residency.keepAliveSeconds` replaced (§ 3), and the rest of an engine's entry, which is not a setting
+and is not checked here.
 
 A server started without a state database (a core embedded as a library can be) answers
 `unsupported`, because it has nowhere to keep a setting, as it has nowhere to record an install.
@@ -1696,7 +1770,33 @@ acceptance of the licence the client displayed. A catalog that changed between t
 install, because the server was upgraded and the weights relicensed, refuses the install rather
 than accepting terms nobody was shown.
 
-It is asked only where the weights are not for commercial use. A condition on every install is one
+**The refusal names the licence in a field, `acceptLicense`**, so a client knows to show it to
+somebody and ask, and knows what to send if they say yes:
+
+```json
+{
+  "error": {
+    "code": "bad_request",
+    "message": "\"research\" has weights under CC-BY-NC-4.0, which may not be used commercially. Install it with ?accept=CC-BY-NC-4.0 to accept that licence",
+    "retryable": false,
+    "acceptLicense": "CC-BY-NC-4.0"
+  }
+}
+```
+
+Every refusal about `accept` carries it, on an install and a reinstall alike, including one whose
+`accept` named another licence: that client showed somebody terms the catalog has since replaced. A
+client shows the licence the field names, never one it read earlier, and sends the field back only
+once somebody has agreed. Before the field, the wizard looked for `?accept=` in the message, so
+rewording a sentence would have turned its question into a failure.
+
+It is a field on `bad_request` and not a code of its own because of the clients already out. The
+wizard before it asks only when the code is `bad_request` and the message holds `?accept=`, so a new
+code would have stopped it asking. That client sees the code and the message it always did and ignores
+the field, which is why the query stays in the message. It carries the licence too, which a code
+could not.
+
+An install is asked only where the weights are not for commercial use. A condition on every install is one
 a client learns to satisfy without reading, and the refusal is worth something only while it is
 rare. A pull asks nothing: the engine it fetches for was installed, and its licence accepted, or it
 was configured by the operator, whose own file is their decision. A client still does not accept for
@@ -1834,6 +1934,14 @@ no `accepted` (an engine installed by a core that did not record one) or names a
 catalog relicensed the weights, which is the case the rule under "Accepting a weights licence"
 exists for: an upgrade is how a catalog changes). An `accept` that is sent is checked as an
 install's is, and recorded.
+
+**Weights that moved from one licence to another are asked about whatever the new one allows.** Where
+the entry has an `accepted` and it is not the catalog's `weights`, a reinstall without `accept` is
+refused even if `weightsCommercialUse` is `true`: somebody agreed to particular terms, and commercial
+licences differ in what they ask, attribution or share-alike among them. An entry with no
+`accepted` whose weights are commercial is still asked nothing, because nobody was ever asked. So a
+client reinstalls without `accept` first and asks when it is told to. The web page used to send the
+catalog's licence every time, which recorded an acceptance of terms it had not shown anybody.
 
 **`POST /installs/outdated` reinstalls everything behind.** It queues one reinstall for each engine
 this API installed whose `outdated` is `true`, in id order, and answers `202` with them:

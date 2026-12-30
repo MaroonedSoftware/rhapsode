@@ -2038,6 +2038,10 @@ export const OPENAPI_DOCUMENT: OpenApiDocument = {
                     },
                     "retryable": {
                         "type": "boolean"
+                    },
+                    "acceptLicense": {
+                        "type": "string",
+                        "description": "The weights licence to show somebody and send as `accept`. Core only. § 10."
                     }
                 },
                 "required": [
@@ -3018,7 +3022,8 @@ export const OPENAPI_DOCUMENT: OpenApiDocument = {
                             "string",
                             "null"
                         ],
-                        "description": "Empty is no token, even where the file has one."
+                        "pattern": "^(.{16,})?$",
+                        "description": "At least 16 characters. Empty is no token, even where the file has one."
                     },
                     "origins": {
                         "type": [

@@ -221,6 +221,7 @@ export const ErrorDetail = z.looseObject({
         ),
     message: z.string(),
     retryable: z.preprocess(v => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()),
+    acceptLicense: z.string().optional().describe('The weights licence to show somebody and send as `accept`. Core only. § 10.'),
 });
 export type ErrorDetail = z.infer<typeof ErrorDetail>;
 

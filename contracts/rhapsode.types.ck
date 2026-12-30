@@ -209,6 +209,7 @@ contract mode(loose) ErrorDetail: {
     code: enum(bad_request, unknown_engine, unknown_voice, unsupported, model_unavailable, oom, overloaded, internal, forbidden, conflict)
     message: string
     retryable: boolean
+    acceptLicense?: string              # The weights licence to show somebody and send as `accept`. Core only. § 10.
 }
 
 contract mode(loose) ErrorBody: {

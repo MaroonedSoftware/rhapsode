@@ -33,6 +33,7 @@ import { apiReferenceRoutes } from './reference/api.reference.routes.js';
 import { dialogueRoutes } from './speak/dialogue.routes.js';
 import { speakRoutes } from './speak/speak.routes.js';
 import { speakStreamRoutes } from './speak/speak.stream.routes.js';
+import { MAX_FRAME_BYTES } from './speak/speak.stream.session.js';
 import { settingsModule } from './settings/settings.module.js';
 import { settingsRoutes } from './settings/settings.routes.js';
 import { stateModule } from './state/state.module.js';
@@ -131,7 +132,7 @@ export async function buildServer(settings: RhapsodeConfig, logger?: Logger, opt
         bodyParserPlugin(),
         // Upgrades for `/speak/stream`, on the root instance so the route plugin below can use them. § 6.
         serverKitPlugin('websocket', async app => {
-            await app.register(fastifyWebsocket);
+            await app.register(fastifyWebsocket, { options: { maxPayload: MAX_FRAME_BYTES } });
         }),
     ]);
 

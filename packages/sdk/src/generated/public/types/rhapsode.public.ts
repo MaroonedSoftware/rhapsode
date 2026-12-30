@@ -149,7 +149,7 @@ export interface SettingsInstallPatch {
  * generated from [SettingsManagementPatch](../../../../../../contracts/rhapsode.public.ck)
  */
 export interface SettingsManagementPatch {
-    /** Empty is no token, even where the file has one. */
+    /** At least 16 characters. Empty is no token, even where the file has one. */
     token?: string | null;
     /** The whole list, replacing the file's rather than adding to it. */
     origins?: string[] | null;

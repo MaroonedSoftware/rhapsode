@@ -7,6 +7,7 @@ import io
 import json
 import os
 import socket
+import stat
 from dataclasses import dataclass
 
 BACKLOG = 128
@@ -83,7 +84,7 @@ def bind(listen: Listen) -> socket.socket:
         assert listen.path is not None
         directory = os.path.dirname(listen.path)
         if directory:
-            os.makedirs(directory, exist_ok=True)
+            own_directory(directory)
         # A predecessor that was SIGKILLed leaves its socket file behind. EADDRINUSE after this
         # means a live worker still owns the path, which is a real conflict and not ours to break.
         with contextlib.suppress(FileNotFoundError):
@@ -104,6 +105,32 @@ def bind(listen: Listen) -> socket.socket:
 
     sock.listen(BACKLOG)
     return sock
+
+
+def own_directory(directory: str) -> None:
+    """Create the socket's directory for this user alone, or refuse one that is not. protocol.md § 2.
+
+    The default is a predictable name in a shared temp directory, and creating it succeeds just as
+    well when somebody else got there first. Whoever owns the directory can replace a socket in it,
+    whatever the socket's own mode, and take every request meant for the worker.
+    """
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    if not hasattr(os, "getuid"):
+        return
+    # The entry itself as well as what it leads to: a link another user owns can be pointed at a good
+    # directory now and at theirs later.
+    entry, target = os.lstat(directory), os.stat(directory)
+    if entry.st_uid != os.getuid() or target.st_uid != os.getuid():
+        raise StartupError(
+            f"the socket directory {directory} belongs to another user, who could take over its sockets. "
+            "Remove it, or set workers.socketDir to a directory of this user's own."
+        )
+    mode = stat.S_IMODE(target.st_mode)
+    if mode & 0o077:
+        raise StartupError(
+            f"the socket directory {directory} is open to other users (mode {mode:04o}). "
+            f"Run `chmod 700 {directory}`, or set workers.socketDir to another directory."
+        )
 
 
 def _is_live(path: str) -> bool:

@@ -336,8 +336,8 @@ operation /engines/{engine}/reinstall: {
         # engine keeps working until then and a failure changes nothing. The remedy for `outdated`.
         # Costs a cold load, and whatever was installed into the old virtualenv by hand. § 10.
         query: {
-            # As for install, and needed only where the weights may not be used commercially and the
-            # licence the last install accepted is not the one the catalog names now. § 10.
+            # Needed where the licence the last install accepted is not the one the catalog names
+            # now, or where none was recorded and the weights may not be used commercially. § 10.
             accept?: string
         }
         response: {
@@ -562,7 +562,7 @@ contract SettingsInstallPatch: {
 }
 
 contract SettingsManagementPatch: {
-    token?: null | string                       # Empty is no token, even where the file has one.
+    token?: null | string(regex=/^(.{16,})?$/)  # At least 16 characters. Empty is no token, even where the file has one.
     origins?: null | array(string)              # The whole list, replacing the file's rather than adding to it.
 }
 
