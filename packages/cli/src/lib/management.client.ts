@@ -44,6 +44,19 @@ export class ServerUnreachable extends Error {
     }
 }
 
+/** A web page answered where the API should have. The fix is in the address, so the message is it. */
+export class WebPageAnswered extends Error {
+    constructor(base: string) {
+        super(
+            `${base} answered with a web page rather than the management API. ` +
+                (base.endsWith('/api')
+                    ? 'Point --server at the rhapsode server itself.'
+                    : `If that is rhapsode's own page, use --server ${base}/api`),
+        );
+        this.name = 'WebPageAnswered';
+    }
+}
+
 /**
  * The server stopped answering while a job was being followed, so how the job ended is not known.
  *
@@ -332,6 +345,15 @@ export class ManagementClient {
             });
         } catch (error) {
             throw new ServerUnreachable(this.base, { cause: error });
+        }
+
+        // The page's server hands its index.html to any path it does not know, so a `--server` that
+        // named the page got a 200 and "Unexpected token '<'". A gateway's error is HTML as well and
+        // the address is not what is wrong there, so only the answers a page's server gives count.
+        const html = response.headers.get('content-type')?.includes('text/html') === true;
+        if (html && (response.ok || response.status === 404 || response.status === 405)) {
+            await response.body?.cancel();
+            throw new WebPageAnswered(this.base);
         }
 
         if (!response.ok) {

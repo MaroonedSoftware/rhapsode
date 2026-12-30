@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,6 +16,7 @@ import {
     serverBase,
     ServerUnreachable,
     SseFrames,
+    WebPageAnswered,
 } from '../../src/lib/management.client.js';
 
 describe('SseFrames', () => {
@@ -56,6 +58,47 @@ describe('the small helpers', () => {
         expect(isFinal(progress('running'))).toBe(false);
         expect(isFinal(progress('done'))).toBe(true);
         expect(isFinal(progress('failed'))).toBe(true);
+    });
+});
+
+describe('a --server that is a web page', () => {
+    let page: Server | undefined;
+
+    afterEach(() => {
+        page?.close();
+    });
+
+    /** The page's server: index.html for any path it does not know, and an HTML refusal of a POST. */
+    async function servePage(status?: number): Promise<string> {
+        page = createServer((request, response) => {
+            response.writeHead(status ?? (request.method === 'GET' ? 200 : 405), { 'content-type': 'text/html; charset=utf-8' });
+            response.end('<!doctype html><title>rhapsode</title>');
+        });
+        await new Promise<void>(resolve => page!.listen(0, '127.0.0.1', resolve));
+        const address = page.address();
+        if (address === null || typeof address === 'string') throw new Error('no port');
+        return `http://127.0.0.1:${address.port}`;
+    }
+
+    it('says to add /api, rather than that HTML is not JSON', async () => {
+        const base = await servePage();
+        const client = new ManagementClient(base);
+
+        for (const asked of [client.catalog(), client.checkForUpdate()]) {
+            const refused = await asked.catch((error: unknown) => error);
+            expect(refused).toBeInstanceOf(WebPageAnswered);
+            expect((refused as Error).message).toContain(`--server ${base}/api`);
+        }
+    });
+
+    it('does not suggest /api twice', async () => {
+        const refused = await new ManagementClient(`${await servePage()}/api`).catalog().catch((error: unknown) => error);
+
+        expect((refused as Error).message).not.toContain('/api/api');
+    });
+
+    it('leaves a gateway’s HTML error alone, whose address is right', async () => {
+        await expect(new ManagementClient(await servePage(502)).catalog()).rejects.toMatchObject({ name: 'ManagementError', status: 502 });
     });
 });
 
