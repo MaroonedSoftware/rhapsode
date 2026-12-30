@@ -14,6 +14,23 @@ updates:
           actions:
               patterns: ['*']
 
+    # The image's bases, uv and Node, pinned in the Dockerfile to a version and a digest for the same
+    # reason, and moved by this. Grouped, so both Node stages change together: the first builds what
+    # the second runs. Node stays on 22, which is what CI tests on, until someone moves both
+    # at once.
+    - package-ecosystem: docker
+      directory: /docker
+      schedule:
+          interval: weekly
+      cooldown:
+          default-days: 7
+      ignore:
+          - dependency-name: node
+            update-types: ['version-update:semver-major']
+      groups:
+          bases:
+              patterns: ['*']
+
     # One pull request a week for the workspace, rather than one per package. The week's cooldown is
     # for the same reason pnpm has a minimum release age: a hijacked release is usually caught and
     # pulled within days, and nothing here needs a dependency on the day it ships.
