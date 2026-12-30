@@ -19,6 +19,16 @@ interface UpdateOptions {
 const BEHIND = 2;
 
 /**
+ * What `--exit-code` answers. A check that has no answer is a failure to find out, not a no: a
+ * monitor reads 0 as up to date, and a server that cannot reach GitHub said that for ever. `off` is
+ * 0 because the operator chose not to be told about releases, and the engines were still compared.
+ */
+export function statusCode(status: Pick<UpdateStatus, 'check' | 'updateAvailable'>, behind: number): number {
+    if (status.updateAvailable === true || behind > 0) return BEHIND;
+    return status.check === 'failed' || status.check === 'pending' ? 1 : 0;
+}
+
+/**
  * `pnpm wizard update`: is anything behind, and what to do about it. § 9.
  *
  * The core cannot replace its own image, so for rhapsode itself this says which release is out and
@@ -31,7 +41,11 @@ const command: CommandModule<UpdateOptions> = {
     options: [
         { flags: '--server <url>', description: 'The server to ask. Default: 127.0.0.1 on the configured port', envVar: 'RHAPSODE_SERVER' },
         { flags: '--token <token>', description: 'management.token, for a server on another machine', envVar: 'RHAPSODE_MANAGEMENT_TOKEN' },
-        { flags: '--exit-code', description: `Change nothing, and exit ${BEHIND} when anything is behind`, type: 'boolean' },
+        {
+            flags: '--exit-code',
+            description: `Change nothing, and exit ${BEHIND} when anything is behind, or 1 when it could not find out`,
+            type: 'boolean',
+        },
         { flags: '-y, --yes', description: 'Reinstall engines that are behind without asking', type: 'boolean' },
     ],
     run: async (opts, ctx) => {
@@ -63,7 +77,7 @@ async function update(opts: UpdateOptions, ctx: CliContext, client: Client, ui: 
             ui.info('Every engine is on this core’s version.');
         }
 
-        if (opts.exitCode === true) return status.updateAvailable === true || behind.length > 0 ? BEHIND : 0;
+        if (opts.exitCode === true) return statusCode(status, behind.length);
         if (behind.length === 0) return 0;
         if (!(await ui.confirm(`Reinstall them now? For each, ${REINSTALL_COST}.`, true))) {
             ui.info('Run `pnpm wizard reinstall --all` when you are ready.');

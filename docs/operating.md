@@ -720,7 +720,7 @@ behind: see "Upgrading" above. Both are absent for a remote engine, which has no
 
 `GET /update` is the one to poll for a release, once a day or less: it answers `updateAvailable`
 without waiting on GitHub. From a checkout, `pnpm wizard update --exit-code` exits 2 when a release
-is out or an engine is behind, for a monitor that wants a status rather than JSON.
+is out or an engine is behind, and 1 when it could not find out, for a monitor that wants a status rather than JSON.
 
 `residency.waiting` above zero with `blockedBy` set is the case that looks like a hang and is not: at
 `maxResidentModels: 1`, a five-minute synthesis on one engine makes a request for another wait. It
