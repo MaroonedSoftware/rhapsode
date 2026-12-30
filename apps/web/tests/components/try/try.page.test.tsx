@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Capabilities, CatalogEntry } from '@maroonedsoftware/rhapsode-sdk';
+import type { Capabilities, CatalogEntry, EngineSpeakRequest } from '@maroonedsoftware/rhapsode-sdk';
 
+import { TryPage } from '../../../src/components/try/try.page';
 import { TryPanel } from '../../../src/components/try/try.panel';
 import { render, screen, setupUser, waitFor, within } from '../../utils/render';
 
@@ -22,6 +23,7 @@ vi.mock('@tanstack/react-router', () => ({
             {children}
         </a>
     ),
+    useNavigate: () => vi.fn(),
 }));
 
 /** Chatterbox's document, trimmed: turbo performs cues and has no dials; original is the other way round. */
@@ -275,6 +277,57 @@ describe('TryPanel', () => {
 
         // `original` is resident, so the panel opens on it and shows its ceiling.
         expect(await screen.findByText(/74 characters of 300/)).toBeInTheDocument();
+    });
+
+    /** The document with `variant` resident, as the core answers once a speak has loaded it. */
+    const resident = (variant: string): Capabilities => ({
+        ...capabilities,
+        current: {
+            ...capabilities.variants[variant]!,
+            variant,
+            cloning: { supported: false },
+            streaming: { supported: true },
+            nativeFormat: { encoding: 'pcm_s16le', sampleRate: 24000, channels: 1 },
+        },
+    });
+
+    it('keeps the line and the audio when speaking loads another variant', async () => {
+        api.engineCapabilities.mockResolvedValue({ status: 200, data: resident('turbo') });
+        api.speak.mockImplementation(async (request: EngineSpeakRequest) => {
+            api.engineCapabilities.mockResolvedValue({ status: 200, data: resident(request.variant!) });
+            return { status: 200, contentType: 'audio/wav', data: new Blob([new Uint8Array(2048)], { type: 'audio/wav' }) };
+        });
+        const user = setupUser();
+        render(<TryPanel engine="chatterbox" defaultVariant="turbo" />);
+
+        await user.click(await screen.findByRole('combobox', { name: 'Variant' }));
+        await user.click(await screen.findByRole('option', { name: 'original' }));
+        const line = screen.getByRole('textbox', { name: 'Line' });
+        await user.clear(line);
+        await user.type(line, 'Mine');
+        await user.click(screen.getByRole('button', { name: 'Speak' }));
+
+        expect(await screen.findByLabelText('Spoken line')).toBeInTheDocument();
+        // The refetch the speak asked for has landed: `original` is now what the core says is loaded.
+        await waitFor(() => expect(api.engineCapabilities).toHaveBeenCalledTimes(2));
+        await act(async () => {});
+        expect(screen.getByRole('textbox', { name: 'Line' })).toHaveValue('Mine');
+        expect(screen.getByRole('combobox', { name: 'Variant' })).toHaveValue('original');
+        expect(screen.getByLabelText('Spoken line')).toHaveAttribute('src', 'blob:spoken');
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('opens on the catalog’s default variant however late the catalog answers', async () => {
+        let answer: (entries: CatalogEntry[]) => void = () => {};
+        api.catalog.mockReturnValue(new Promise(resolve => (answer = resolve)));
+        api.engines.mockResolvedValue([{ id: 'chatterbox', displayName: 'Chatterbox' }]);
+        render(<TryPage engine="chatterbox" />);
+        await waitFor(() => expect(api.engines).toHaveBeenCalled());
+        await act(async () => {});
+
+        await act(async () => answer([{ id: 'chatterbox', defaultVariant: 'original' } as CatalogEntry]));
+
+        expect(await screen.findByRole('combobox', { name: 'Variant' })).toHaveValue('original');
     });
 });
 

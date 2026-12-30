@@ -53,7 +53,9 @@ export function TryPanel({ engine, defaultVariant }: TryPanelProps) {
 
     return (
         <Controls
-            key={initial}
+            // The engine and never `initial`: every speak refetches `current`, so a key made of it
+            // remounted the panel on the variant just spoken, losing the line and cutting off its audio.
+            key={engine}
             engine={engine}
             variants={variants}
             initial={initial}
@@ -79,7 +81,7 @@ interface ControlsProps {
 function Controls({ engine, variants, initial, voices, voicesPending, voicesError, current }: ControlsProps) {
     const speak = useSpeak();
     const converse = useDialogue();
-    const [variant, setVariant] = useState(initial);
+    const [chosen, setVariant] = useState(initial);
     const [mode, setMode] = useState<'line' | 'dialogue'>('line');
     const [turns, setTurns] = useState<EditedTurn[]>(SAMPLE_TURNS);
     const [speakerVoices, setSpeakerVoices] = useState<Record<number, string>>({});
@@ -95,6 +97,8 @@ function Controls({ engine, variants, initial, voices, voicesPending, voicesErro
     const ids = { mode: useId(), delivery: useId(), line: useId() };
     const textarea = useRef<HTMLTextAreaElement>(null);
 
+    // A refetch can bring a document without the chosen build, as after a reinstall.
+    const variant = chosen in variants ? chosen : initial;
     const claims = variants[variant]!;
     const languages = claims.languages ?? [];
     // A worker from before variants said whether they clone leaves it to `current`, when loaded. § 4.
