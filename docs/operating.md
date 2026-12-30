@@ -45,6 +45,8 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "workers": {
         // Keep this short. A unix socket path is limited to about 100 bytes and the failure is an
         // opaque EINVAL at bind time; rhapsode checks the length and refuses with a better message.
+        // It must belong to the user the server runs as and be closed to everybody else (chmod 700),
+        // or no engine starts. Under systemd, RuntimeDirectory=rhapsode needs RuntimeDirectoryMode=0700.
         "socketDir": "/run/rhapsode",
         // Each local worker keeps its cloned voices in <voiceDir>/<engine>. An engine's own `env`
         // can name RHAPSODE_VOICE_DIR instead. Default ~/.rhapsode/voices.

@@ -68,6 +68,15 @@ RHAPSODE_WORKER_CONTRACT=1
 at the highest version it supports that is not above it, and says which in the handshake. §9 has the
 rest.
 
+**The directory a Unix socket goes in must be this user's alone**: owned by the uid the core runs as,
+mode `0700` or tighter, and a symbolic link to it owned by that uid too. The core and the worker SDK
+each create it that way when it is missing and refuse to start the worker when it is anything else,
+saying which. The default is `rhapsode-<uid>` in the system's temporary directory, a predictable name in
+a place anybody can write, and creating a directory that is already there succeeds without a word. Whoever
+made it first can replace any socket in it, whatever the socket's own mode, and answer for the worker.
+An operator who names `workers.socketDir` is held to the same rule: under systemd that is
+`RuntimeDirectoryMode=0700`, because the default is `0755`.
+
 ### Handshake
 
 **The worker prints exactly one JSON line to stdout when it is bound and ready, and nothing else to
