@@ -23,6 +23,9 @@ EVENTS = os.environ["RHAPSODE_TEST_EVENTS"]
 #: How long the one blocking call takes.
 SECONDS = float(os.environ.get("RHAPSODE_TEST_SECONDS", "2"))
 
+#: How long an unload takes, and whether its end is logged. Zero logs only that it happened.
+UNLOAD_SECONDS = float(os.environ.get("RHAPSODE_TEST_UNLOAD_SECONDS", "0"))
+
 
 def event(name: str) -> None:
     with open(EVENTS, "a") as events:
@@ -43,9 +46,12 @@ class BlockingEngine(Engine):
 
     def unload(self) -> None:
         event("unload")
+        if UNLOAD_SECONDS:
+            time.sleep(UNLOAD_SECONDS)
+            event("unloaded")
 
     def voices(self) -> list[Voice]:
-        return []
+        return [Voice(id="one", label="One", spec="one@only")]
 
     def speak(self, request: SpeakRequest) -> Iterator[bytes]:
         event("speak begins")

@@ -199,7 +199,7 @@ model's own and a floor beats nothing to a core deciding what fits. The driver's
 is no help here: inside a container it names processes by host PID, which a worker cannot match to
 its own.
 
-### Three rules, each paid for
+### Four rules, each paid for
 
 **`POST /speak` loads on demand.** If the model is not resident, `/speak` loads it and then speaks.
 It does not fail with "no model loaded" and it does not require the client to call `/load` first.
@@ -234,6 +234,12 @@ silently degrades to `unload` over TCP, and what that cannot reclaim goes unrepo
 it locally restarts it. The core still sends the signal to a local worker that has stopped
 answering, but the verb is what it reaches for first, and it is the only thing that works in both
 places.
+
+**Having the model and starting to speak are one step.** A request that waits its turn checks again,
+once it has it, that the variant it wants is loaded, and loads it if not; nothing can unload between
+that check and the synthesis starting, and an unload waits for a synthesis that has started. The
+worker used to load, wait for its turn and then speak, so a `/unload` that arrived in the wait ran at
+the same time as the synthesis, or before it, on an engine then holding no model.
 
 ### Core policy, not worker policy
 
@@ -298,6 +304,17 @@ It is separate from `/health` because they answer different questions to differe
 monitor polls `/health` and gets every engine's licence with it. **And it is not a route to consult
 before speaking.** `/speak` loads on demand, and a client that reads this first to decide whether it
 needs to has rebuilt the round trip per utterance that rule 1 exists to remove.
+
+### What loads a model
+
+A synthesis does: `/speak`, a dialogue, the OpenAI route, a session, and **hearing a voice's
+preview**, which is a fixed line spoken in that voice. So does warming a variant (§ 10), and nothing
+else a client can ask for. Every one of them takes a lease, so each counts against `maxResidentModels`, waits for a slot or evicts for one, is
+listed by `GET /residency`, and leaves the model to its keep-alive. The other per-engine reads,
+`capabilities` and `voices`, bring the worker process up and never load a model.
+
+A preview was counted among those reads until December 2026. The worker loaded a model for it and the
+core did not know, so a public `GET` could put a second model on a card with room for one.
 
 ### `POST /engines/{engine}/unload`, for giving the memory back now
 
@@ -926,7 +943,7 @@ single request cannot fill a disk.
 
 **Creating and deleting a voice are management routes** (§ 10): they write files on the box, so the
 same guard applies and a page from another machine is refused. Listing voices and hearing a preview
-stay open, like speaking.
+stay open, like speaking. A preview is speaking, and takes a residency slot as it does (§ 3).
 
 **Creating a voice loads no model and takes no residency slot.** An adapter's `create_voice` stores
 the reference and returns. Work that needs the model, such as computing a speaker embedding, happens

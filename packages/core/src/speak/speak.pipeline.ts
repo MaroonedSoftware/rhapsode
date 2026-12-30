@@ -191,10 +191,10 @@ export async function resolve({ engines, workers, logger }: SpeakServices, engin
 }
 
 /**
- * Everything after the request has been made performable, which speaking and dialogue do alike:
- * the lease, stopping when the client goes, and the answer, buffered or streamed.
+ * Everything after the request has been made performable, which speaking, dialogue and a voice's
+ * preview do alike: the lease, stopping when the client goes, and the answer, buffered or streamed.
  */
-async function deliver(
+export async function deliver(
     request: FastifyRequest,
     reply: FastifyReply,
     {

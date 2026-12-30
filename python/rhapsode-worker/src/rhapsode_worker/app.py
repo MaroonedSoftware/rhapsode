@@ -86,22 +86,17 @@ def create_app(worker: Worker) -> Starlette:
         """
         worker.reject_if_draining()
         voice = check_voice_id(request.path_params["voice"])
-        await worker.ensure_loaded(None)
-
-        native = worker.engine.native_format
         caller = _Caller(request)
         try:
             await caller.while_connected(worker.slots().acquire())
             try:
-                await caller.while_connected(
-                    worker.until_synthesising_fewer_than(max(1, worker.engine.concurrency))
-                )
-                pcm = await caller.while_connected(_collect(worker.preview(voice)))
+                pcm = await caller.while_connected(_collect(await worker.preview(voice, caller.check)))
             finally:
                 worker.slots().release()
         finally:
             caller.close()
 
+        native = worker.engine.native_format
         body = encoding.wav_header(native.sample_rate, native.channels, len(pcm)) + pcm
         return Response(body, media_type="audio/wav")
 
@@ -160,25 +155,15 @@ def create_app(worker: Worker) -> Starlette:
             caller.close()
 
     async def _answer(caller: _Caller, spoken: SpeakRequest | DialogueRequest) -> Response:
-        await worker.ensure_loaded(spoken.variant)
-
-        native = worker.engine.native_format
-        content_type = encoding.content_type_for(spoken.format, native.sample_rate, native.channels)
+        # The variant it was validated against, fixed before the wait for a slot: a request that named
+        # none means what is loaded now, and by the time there is a slot that may be another.
+        wanted = worker.engine.effective_variant(spoken.variant)
 
         # Serialised by default: one model, one utterance at a time is the right answer for a GPU.
         # The slot is held until the audio has finished, not until this handler returns, because a
         # streaming handler returns long before the audio does.
         await caller.while_connected(worker.slots().acquire())
         released = False
-        # And until an abandoned synthesis has really ended, since it is still on the device: one
-        # model, one utterance at a time is what `concurrency` promises. protocol.md § 3.
-        try:
-            await caller.while_connected(
-                worker.until_synthesising_fewer_than(max(1, worker.engine.concurrency))
-            )
-        except BaseException:
-            worker.slots().release()
-            raise
 
         def release() -> None:
             nonlocal released
@@ -187,12 +172,16 @@ def create_app(worker: Worker) -> Starlette:
                 worker.slots().release()
 
         try:
+            synthesis = await worker.synthesis(spoken, wanted, caller.check)
+            native = worker.engine.native_format
+            content_type = encoding.content_type_for(spoken.format, native.sample_rate, native.channels)
+
             if not spoken.stream:
                 # Buffered: the audio is finished by the time this returns, so the slot goes back
                 # here. The streaming branch cannot do the same, which is the whole reason release()
                 # exists rather than a `with` statement around the handler.
                 try:
-                    return await caller.while_connected(_buffered(worker, spoken, content_type, native))
+                    return await caller.while_connected(_buffered(synthesis, spoken, content_type, native))
                 finally:
                     release()
 
@@ -206,7 +195,7 @@ def create_app(worker: Worker) -> Starlette:
             # priming only the encoded stream primed that header: an unknown voice in wav was an
             # aborted connection. The encoded stream is primed after, so an ffmpeg that cannot start
             # is still a status.
-            first_pcm, pcm = await streaming.prime(worker.synthesis(spoken))
+            first_pcm, pcm = await streaming.prime(synthesis)
             if first_pcm is None:
                 raise WorkerError("the engine produced no audio")
             counted = _Counted(pcm)
@@ -344,6 +333,11 @@ class _Caller:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
 
+    def check(self) -> None:
+        """Raise if the client has gone, for between two pieces of work."""
+        if self._gone.done():
+            raise _CallerGoneError
+
     def close(self) -> None:
         self._gone.cancel()
 
@@ -377,14 +371,14 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return body
 
 
-async def _buffered(worker: Worker, spoken: Any, content_type: str, native: Any) -> Response:
+async def _buffered(synthesis: AsyncIterator[bytes], spoken: Any, content_type: str, native: Any) -> Response:
     """`stream: false`, which reports failures strictly better than streaming does.
 
     Every failure is still a pre-headers failure, so a problem that would have been an aborted
     connection becomes an ordinary error envelope with a code and a retryable flag. It is also the
     only case where a WAV header can carry the real sizes.
     """
-    pcm = await _collect(worker.synthesis(spoken))
+    pcm = await _collect(synthesis)
 
     async def once() -> Any:
         yield pcm

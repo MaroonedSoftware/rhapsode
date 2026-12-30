@@ -123,3 +123,52 @@ def test_a_request_whose_client_left_the_queue_is_never_spoken(blocking: tuple[s
     first.join()
     post(base, "/unload", {})
     assert events(path) == ["load only", "speak begins", "speak ends", "unload"]
+
+
+@pytest.mark.parametrize("path", ["/speak", "/voices/one/preview"])
+def test_a_queued_request_is_never_spoken_on_an_unloaded_model(tmp_path: Path, path: str) -> None:
+    # It loaded the model, waited for a slot, and never looked again. An unload that arrived while it
+    # waited saw nothing running, so the two ran together: `engine.speak` during `engine.unload`.
+    log = tmp_path / "events"
+    process = spawn(
+        module="engines.blocking",
+        engine="blocking",
+        env={
+            "RHAPSODE_TEST_EVENTS": str(log),
+            "RHAPSODE_TEST_SECONDS": "1",
+            "RHAPSODE_TEST_UNLOAD_SECONDS": "1",
+        },
+    )
+    statuses: list[int] = []
+
+    def ask(where: str) -> None:
+        if where == "/speak":
+            statuses.append(post(base, where, {"text": "x", "stream": False}))
+        else:
+            with urllib.request.urlopen(f"{base}{where}", timeout=30) as response:
+                statuses.append(int(response.status))
+
+    try:
+        base = url_for(await_handshake(process))
+        post(base, "/load", {"variant": "only"})
+        threads = [threading.Thread(target=ask, args=(where,)) for where in ("/speak", path)]
+        for thread in threads:
+            thread.start()
+            time.sleep(0.2)
+        post(base, "/unload", {})
+        for thread in threads:
+            thread.join()
+    finally:
+        stop(process)
+
+    assert statuses == [200, 200]
+    loaded = speaking = False
+    for name in events(log):
+        if name in ("speak begins", "unload"):
+            assert loaded and not speaking, events(log)
+        if name.startswith("load"):
+            loaded = True
+        elif name == "unload":
+            loaded = False
+        elif name.startswith("speak"):
+            speaking = name == "speak begins"

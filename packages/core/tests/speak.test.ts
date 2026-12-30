@@ -552,6 +552,25 @@ describeWithSockets('residency under contention', () => {
         expect(expiresIn).toBeGreaterThan(600);
     }, 60_000);
 
+    it('takes a slot for a voice preview, evicting for it as a speak does', async () => {
+        // The worker loads a model to speak a preview. The core took no lease, so this public route
+        // put a second model on the card beside the first and nothing in the core knew.
+        const builder = await startTwo();
+        await speak(builder, { engine: 'noisy', text: 'first', stream: false });
+
+        const preview = await builder.app.inject({ method: 'GET', url: '/engines/tone/voices/sine/preview' });
+        expect(preview.statusCode).toBe(200);
+        expect(preview.headers['content-type']).toBe('audio/wav');
+        expect(preview.rawPayload.subarray(0, 4).toString()).toBe('RIFF');
+
+        const residency = residencyOf(await builder.app.inject({ method: 'GET', url: '/residency' }));
+        expect(residency.models).toHaveLength(1);
+        expect(residency.models[0]).toMatchObject({ engine: 'tone', leases: 0 });
+        // Armed, so a preview does not hold the card for good.
+        expect(residency.models[0]!.expiresAt).toBeDefined();
+        expect(await engineState(builder, 'noisy')).toMatchObject({ model: 'unloaded' });
+    }, 60_000);
+
     it('frees a real model on request, and the engine still speaks afterwards', async () => {
         const builder = await startTwo();
         await speak(builder, { engine: 'tone', text: 'first', stream: false, keepAliveSeconds: -1 });
