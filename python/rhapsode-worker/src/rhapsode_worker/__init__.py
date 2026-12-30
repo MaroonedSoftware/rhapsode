@@ -28,7 +28,7 @@ from .errors import (
     WorkerError,
 )
 from .log import Log
-from .references import ReferenceCache
+from .references import ReferenceCache, check_reference_length
 from .serve import serve
 from .text import segments
 
@@ -57,6 +57,7 @@ __all__ = [
     "Variant",
     "Voice",
     "WorkerError",
+    "check_reference_length",
     "parse_blend",
     "segments",
     "serve",

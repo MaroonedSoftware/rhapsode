@@ -19,6 +19,7 @@ from rhapsode_worker import (
     Unsupported,
     Variant,
     Voice,
+    check_reference_length,
     segments,
 )
 from rhapsode_worker.engine import Device
@@ -163,6 +164,8 @@ class StyleTTS2Engine(Engine):
             raise Unsupported(f'reference audio must be one of {", ".join(VOICE_SUFFIXES)}, not "{suffix}"')
         if not request.reference:
             raise BadRequest("the reference audio is empty")
+        # Before anything on disk changes, so a refused re-recording leaves the voice it was to replace.
+        check_reference_length(request.reference, REFERENCE_SECONDS[1])
 
         self.voice_dir.mkdir(parents=True, exist_ok=True)
         # A re-record replaces, whatever the new clip is called. An mp3 over an earlier wav would

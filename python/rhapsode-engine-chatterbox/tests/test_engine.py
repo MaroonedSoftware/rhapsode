@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from harness.audio import clip
 from rhapsode_worker import BadRequest, CreateVoiceRequest, Log, SpeakRequest, Unsupported
 from rhapsode_worker.engine import Device
 from rhapsode_worker.worker import Worker
@@ -239,9 +240,7 @@ class TestConditionalsCache:
     def test_a_re_recorded_voice_is_analysed_again(self, chatterbox, tmp_path: Path) -> None:
         built = self.clones(tmp_path, "narrator")
         spoken(built, variant="turbo", voice="narrator")
-        built.create_voice(
-            CreateVoiceRequest(id="narrator", reference=b"RIFF" + b"\1" * 99, filename="a.wav")
-        )
+        built.create_voice(CreateVoiceRequest(id="narrator", reference=clip(fill=1), filename="a.wav"))
         spoken(built, variant="turbo", voice="narrator")
         assert len(chatterbox["turbo"].prepared) == 2
 
@@ -332,9 +331,7 @@ class TestVoices:
     def test_a_cloned_voice_is_a_file(self, tmp_path: Path) -> None:
         built = engine(tmp_path)
         voice = built.create_voice(
-            CreateVoiceRequest(
-                id="narrator_03", reference=b"RIFF" + b"\0" * 64, label="Narrator 03", filename="clip.wav"
-            )
+            CreateVoiceRequest(id="narrator_03", reference=clip(), label="Narrator 03", filename="clip.wav")
         )
 
         assert (tmp_path / "narrator_03.wav").exists()
@@ -345,7 +342,7 @@ class TestVoices:
         # The same reference read by turbo and by original are two different renderings, so a client
         # keying a cached preview on the id alone would serve the wrong one forever.
         built = engine(tmp_path)
-        built.create_voice(CreateVoiceRequest(id="one", reference=b"RIFF" + b"\0" * 64, filename="a.wav"))
+        built.create_voice(CreateVoiceRequest(id="one", reference=clip(), filename="a.wav"))
 
         built.variant = "turbo"
         turbo = built.voices()[0].spec
@@ -362,9 +359,21 @@ class TestVoices:
         with pytest.raises(BadRequest):
             built.create_voice(CreateVoiceRequest(id="x", reference=b"", filename="clip.wav"))
 
+    @pytest.mark.parametrize(
+        ("reference", "reason"), [(clip(seconds=21.0), "at most 20 s"), (b"not audio", "could not be read")]
+    )
+    def test_a_clip_it_cannot_use_is_refused_and_replaces_nothing(
+        self, tmp_path: Path, reference: bytes, reason: str
+    ) -> None:
+        built = engine(tmp_path)
+        before = built.create_voice(CreateVoiceRequest(id="one", reference=clip(), filename="a.wav"))
+        with pytest.raises(BadRequest, match=reason):
+            built.create_voice(CreateVoiceRequest(id="one", reference=reference, filename="b.flac"))
+        assert [voice.spec for voice in built.voices()] == [before.spec]
+
     def test_deleting_a_voice_removes_the_file(self, tmp_path: Path) -> None:
         built = engine(tmp_path)
-        built.create_voice(CreateVoiceRequest(id="gone", reference=b"RIFF" + b"\0" * 64, filename="a.wav"))
+        built.create_voice(CreateVoiceRequest(id="gone", reference=clip(), filename="a.wav"))
         built.delete_voice("gone")
         assert built.voices() == []
 

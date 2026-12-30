@@ -431,19 +431,38 @@ def modules(recorder: Recorder) -> dict[str, types.ModuleType]:
     }
 
 
+def info(source: Any) -> types.SimpleNamespace:
+    """What `soundfile.info` answers from a file's header, for WAV only."""
+    with wave.open(source, "rb") as clip:
+        return types.SimpleNamespace(frames=clip.getnframes(), samplerate=clip.getframerate())
+
+
 def soundfile_module() -> types.ModuleType:
     """soundfile, for WAV only, through the standard library. Anything else is unreadable, as a file
     libsndfile could not decode is."""
     soundfile = types.ModuleType("soundfile")
 
-    def read(source: Any, dtype: str = "float64", always_2d: bool = False) -> tuple[np.ndarray, int]:
-        with wave.open(source, "rb") as clip:
-            channels, rate = clip.getnchannels(), clip.getframerate()
-            pcm = np.frombuffer(clip.readframes(clip.getnframes()), dtype="<i2")
-        audio = (pcm.astype(dtype) / 32768.0).reshape(-1, channels)
-        return (audio if always_2d or channels > 1 else audio[:, 0]), rate
+    class SoundFile:
+        def __init__(self, source: Any) -> None:
+            self._clip = wave.open(source, "rb")  # noqa: SIM115 - __exit__ closes it
+            self.samplerate = self._clip.getframerate()
 
-    soundfile.read = read  # type: ignore[attr-defined]
+        def __enter__(self) -> SoundFile:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            self._clip.close()
+
+        def read(self, frames: int = -1, dtype: str = "float64", always_2d: bool = False) -> np.ndarray:
+            channels = self._clip.getnchannels()
+            pcm = np.frombuffer(
+                self._clip.readframes(self._clip.getnframes() if frames < 0 else frames), dtype="<i2"
+            )
+            audio = (pcm.astype(dtype) / 32768.0).reshape(-1, channels)
+            return audio if always_2d or channels > 1 else audio[:, 0]
+
+    soundfile.SoundFile = SoundFile  # type: ignore[attr-defined]
+    soundfile.info = info  # type: ignore[attr-defined]
     return soundfile
 
 

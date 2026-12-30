@@ -171,6 +171,18 @@ class TestVoices:
         assert sorted(path.name for path in built.voice_dir.iterdir()) == ["narrator.flac"]
         assert before.spec != after.spec
 
+    @pytest.mark.parametrize(
+        ("reference", "reason"), [(clip(seconds=21.0), "at most 20 s"), (b"not audio", "could not be read")]
+    )
+    def test_a_clip_it_cannot_use_is_refused_and_replaces_nothing(
+        self, styletts2: Recorder, tmp_path: Path, reference: bytes, reason: str
+    ) -> None:
+        built = loaded(tmp_path)
+        before = built.create_voice(CreateVoiceRequest(id="narrator", reference=clip(), filename="a.wav"))
+        with pytest.raises(BadRequest, match=reason):
+            built.create_voice(CreateVoiceRequest(id="narrator", reference=reference, filename="b.flac"))
+        assert built.voices()[-1].spec == before.spec
+
     def test_a_stock_id_cannot_be_cloned_over_or_deleted(self, styletts2: Recorder, tmp_path: Path) -> None:
         built = loaded(tmp_path)
         with pytest.raises(BadRequest, match="own voices"):

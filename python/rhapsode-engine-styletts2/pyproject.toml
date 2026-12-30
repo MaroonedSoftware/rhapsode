@@ -14,6 +14,8 @@ requires-python = ">=3.11"
 dependencies = [
     "rhapsode-worker==0.1.30",  # Its own version, exactly, and bumped with it. protocol.md § 9.
     "numpy>=1.26",
+    # Reads how long a reference clip is from its header. librosa brings it too.
+    "soundfile>=0.12",
     "huggingface_hub>=0.23",
     # What upstream's inference path imports, found by importing models.py, text_utils.py and
     # Utils/PLBERT in a clean virtualenv on Python 3.14 with torch 2.14 and transformers 5.19. Its

@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from harness.audio import soundfile_module
 
 
 @dataclass
@@ -92,6 +93,12 @@ class StubFactory:
         build.device = device  # type: ignore[attr-defined]
         self._registry[name] = build
         return build
+
+
+@pytest.fixture(autouse=True)
+def _soundfile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Everywhere, because creating a voice measures its clip and needs no build loaded to do it."""
+    monkeypatch.setitem(sys.modules, "soundfile", soundfile_module())
 
 
 @pytest.fixture

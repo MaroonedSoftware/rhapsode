@@ -921,6 +921,15 @@ no copy, so a clip costs the core no memory and no disk. It refuses a body over 
 under 6 MB of 48 kHz stereo at 24 bits, so the cap is generous for any clip and small enough that a
 single request cannot fill a disk.
 
+**An engine says how long a clip it takes, and refuses a longer one from the file's header, before
+decoding it.** The 25 MB is of file, and a compressed file is not the size of its audio: the same 25 MB
+of FLAC silence is about two days of it, so decoding a clip to find out that it is too long is the thing
+the check is there to prevent. A clip over the limit, or one whose header cannot be read, is
+`bad_request`, and leaves a voice it was to replace as it was. Dia, Fish and Breeze take 20 seconds,
+because a longer reference uses up the room they have to speak in; Chatterbox and StyleTTS 2 take the
+top of the range `current.cloning.referenceSeconds` declares, also 20. The same holds for any container an
+engine unpacks: Kokoro reads a voicepack's members only once each says it is no bigger than a voice.
+
 **Creating and deleting a voice are management routes** (§ 10): they write files on the box, so the
 same guard applies and a page from another machine is refused. Listing voices and hearing a preview
 stay open, like speaking.

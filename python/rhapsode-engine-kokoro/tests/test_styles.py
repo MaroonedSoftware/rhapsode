@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +46,31 @@ class TestVoicepacks:
         pack = voicepacks.voicepack(voicepacks.AT_START, b"\x00" * voicepacks.ROWS * 4, byteorder=b"big")
         with pytest.raises(BadRequest, match="big-endian"):
             styles.read_style(pack, "pt")
+
+    @pytest.mark.parametrize("member", ["am_x/data.pkl", "am_x/byteorder", "am_x/data/0"])
+    def test_a_member_that_unpacks_to_more_than_a_voice_is_refused_unread(
+        self, member: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        contents = {
+            "am_x/data.pkl": voicepacks.AT_START,
+            "am_x/byteorder": b"little",
+            "am_x/data/0": b"\0" * voicepacks.ROWS * 4,
+        }
+        contents[member] = b"\0" * 8 * 1024 * 1024
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, content in contents.items():
+                archive.writestr(name, content)
+        assert len(buffer.getvalue()) < 600_000
+
+        read: list[str] = []
+        unpack = zipfile.ZipFile.read
+        monkeypatch.setattr(
+            zipfile.ZipFile, "read", lambda self, name: (read.append(name), unpack(self, name))[1]
+        )
+        with pytest.raises(BadRequest, match=f"its {member} unpacks to 8388608 bytes"):
+            styles.read_style(buffer.getvalue(), "pt")
+        assert member not in read
 
     def test_something_that_is_not_a_zip_is_refused(self) -> None:
         with pytest.raises(BadRequest, match="not a torch voicepack"):
