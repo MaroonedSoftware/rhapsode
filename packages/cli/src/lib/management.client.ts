@@ -27,6 +27,8 @@ export class ManagementError extends Error {
         message: string,
         readonly code: string | undefined,
         readonly status: number,
+        /** The weights licence somebody has to accept first, where that is why. § 10. */
+        readonly acceptLicense?: string,
     ) {
         super(message);
         this.name = 'ManagementError';
@@ -357,11 +359,13 @@ export class ManagementClient {
         }
 
         if (!response.ok) {
-            const parsed = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
+            const parsed = (await response.json().catch(() => undefined)) as
+                { error?: { code?: string; message?: string; acceptLicense?: string } } | undefined;
             throw new ManagementError(
                 parsed?.error?.message ?? `${method} ${path} answered ${response.status}`,
                 parsed?.error?.code,
                 response.status,
+                parsed?.error?.acceptLicense,
             );
         }
         return response;
