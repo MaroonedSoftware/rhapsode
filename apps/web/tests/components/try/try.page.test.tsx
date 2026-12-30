@@ -317,6 +317,37 @@ describe('TryPanel', () => {
         expect(URL.revokeObjectURL).not.toHaveBeenCalled();
     });
 
+    it.each(['line', 'conversation'])('makes no URL for a %s that arrives after the panel has gone', async kind => {
+        let answer: () => void = () => {};
+        const audio = { status: 200, contentType: 'audio/wav', data: new Blob([new Uint8Array(2048)], { type: 'audio/wav' }) };
+        const held = new Promise(resolve => (answer = () => resolve(audio)));
+        api.speak.mockReturnValue(held);
+        api.dialogue.mockReturnValue(held);
+        if (kind === 'conversation') api.engineCapabilities.mockResolvedValue({ status: 200, data: dia });
+        const user = setupUser();
+        const { unmount } = render(<TryPanel engine={kind === 'conversation' ? 'dia' : 'chatterbox'} />);
+        if (kind === 'conversation') await user.click(await screen.findByRole('radio', { name: 'A conversation, up to 2' }));
+        await user.click(await screen.findByRole('button', { name: 'Speak' }));
+        await waitFor(() => expect(kind === 'conversation' ? api.dialogue : api.speak).toHaveBeenCalled());
+
+        unmount();
+        await act(async () => answer());
+
+        // Whatever was made would never be revoked, and holds the whole file until the tab closes.
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it('releases a line’s URL when the panel goes', async () => {
+        const user = setupUser();
+        const { unmount } = render(<TryPanel engine="chatterbox" defaultVariant="turbo" />);
+        await user.click(await screen.findByRole('button', { name: 'Speak' }));
+        await screen.findByLabelText('Spoken line');
+
+        unmount();
+
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:spoken');
+    });
+
     it('opens on the catalog’s default variant however late the catalog answers', async () => {
         let answer: (entries: CatalogEntry[]) => void = () => {};
         api.catalog.mockReturnValue(new Promise(resolve => (answer = resolve)));
