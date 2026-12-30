@@ -93,26 +93,26 @@ function current() {
     ];
 }
 
-function setVersions(version) {
-    for (const dir of VERSIONED) {
-        const path = `${dir}/package.json`;
-        // Replaced in place rather than re-serialised, so the file's own layout survives.
-        write(path, read(path).replace(/^(\s*"version":\s*)"[^"]*"/m, `$1"${version}"`));
-    }
-    for (const dir of PYTHON) {
-        const path = `${dir}/pyproject.toml`;
-        write(path, read(path).replace(PYPROJECT_VERSION, `version = "${version}"`).replace(INTERNAL_PIN, `"$1==${version}"`));
-    }
-    for (const [path, pattern] of OPENAPI_VERSION) {
+/**
+ * Every file that carries the version, with its text at `version`. Fails without writing if any of
+ * them is not laid out as expected. The manifests used to be written before the later patterns were
+ * tried, so one that no longer matched left a tree half at the new version, which `version` then
+ * refused to touch again because something was already there.
+ */
+function versionEdits(version) {
+    const edits = [];
+    const replace = (path, pattern, replacement, what) => {
         const text = read(path);
-        if (!pattern.test(text)) fail(`${path} has no info.version where release.mjs expects one`);
-        write(path, text.replace(pattern, `$1${version}$2`));
-    }
-    for (const [path, pattern] of MINOR_LINE) {
-        const text = read(path);
-        if (!pattern.test(text)) fail(`${path} has no minor line where release.mjs expects one`);
-        write(path, text.replace(pattern, `$1${minorOf(version)}$3`));
-    }
+        if (!pattern.test(text)) fail(`${path} has no ${what} where release.mjs expects one; nothing was changed`);
+        edits.push([path, text.replace(pattern, replacement)]);
+    };
+    // Replaced in place rather than re-serialised, so the file's own layout survives.
+    for (const dir of VERSIONED) replace(`${dir}/package.json`, /^(\s*"version":\s*)"[^"]*"/m, `$1"${version}"`, 'version');
+    for (const dir of PYTHON) replace(`${dir}/pyproject.toml`, PYPROJECT_VERSION, `version = "${version}"`, 'version');
+    for (const [path, pattern] of OPENAPI_VERSION) replace(path, pattern, `$1${version}$2`, 'info.version');
+    for (const [path, pattern] of MINOR_LINE) replace(path, pattern, `$1${minorOf(version)}$3`, 'minor line');
+    // Not every Python package pins another, so a pin is moved where there is one and never required.
+    return edits.map(([path, text]) => [path, path.endsWith('pyproject.toml') ? text.replace(INTERNAL_PIN, `"$1==${version}"`) : text]);
 }
 
 /**
@@ -179,10 +179,13 @@ function commandVersion(version) {
     const entries = changesets();
     if (entries.length === 0) fail('there are no changesets, so there is nothing to release');
 
-    const stale = [...new Set(current().map(entry => entry.version))];
-    if (stale.includes(version)) fail(`something is already at ${version}; a release moves every package to a new number`);
+    // Older as well as equal. A registry keeps the number it has, and `latest` on the image follows the
+    // tag pushed last, so releasing 0.1.9 after 0.1.30 would move every install on it backwards.
+    const ahead = current().filter(entry => !SEMVER.test(entry.version ?? '') || !newer(version, entry.version));
+    if (ahead.length > 0)
+        fail(`${version} is not newer than what is here:\n${ahead.map(entry => `  ${entry.where} is ${entry.version}`).join('\n')}`);
 
-    setVersions(version);
+    for (const [path, text] of versionEdits(version)) write(path, text);
 
     const heading = '# Changelog\n\nEvery package releases at one version. protocol.md § 9.\n';
     const previous = existsSync(CHANGELOG) ? readFileSync(CHANGELOG, 'utf8').replace(heading, '').trim() : '';
