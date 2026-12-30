@@ -46,7 +46,8 @@ jobs:
 
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  # All of it: release.mjs orders the changelog by when each changeset was added.
+                  # All of it: release.mjs orders the changelog by when each changeset was added, and
+                  # finds the commit to tag.
                   fetch-depth: 0
                   persist-credentials: false
 
@@ -70,6 +71,14 @@ jobs:
             # A merged release pull request leaves main at a version with no tag. `check` and `notes`
             # refuse anything release.mjs did not make: a version bumped by hand with no changelog
             # section fails here, loudly, rather than publishing.
+            #
+            # The tag goes on the commit that set the version, not on HEAD. The concurrency group keeps
+            # only the newest waiting run, so when another pull request merges right behind the release,
+            # the run that gets here has that later commit checked out, and tagging it would ship a
+            # change under a version whose notes do not have it. Not a refusal while changesets are
+            # pending, which would catch the same case but leave the release untagged for good, since
+            # every later run has them pending too. Checked in a worktree at that commit, so what is
+            # checked is what gets published, and the step after this still starts from HEAD.
             - name: Tag a merged release
               env:
                   GH_TOKEN: ${{ steps.app.outputs.token }}
@@ -79,9 +88,12 @@ jobs:
                       echo "v$version is tagged already"
                       exit 0
                   fi
-                  node scripts/release.mjs check "v$version"
-                  node scripts/release.mjs notes "$version" >/dev/null
-                  git tag -a "v$version" -m "Release $version"
+                  commit=$(node scripts/release.mjs commit)
+                  tree="$RUNNER_TEMP/release"
+                  git worktree add --quiet --detach "$tree" "$commit"
+                  node "$tree/scripts/release.mjs" check "v$version"
+                  node "$tree/scripts/release.mjs" notes "$version" >/dev/null
+                  git tag -a "v$version" -m "Release $version" "$commit"
                   git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "refs/tags/v$version"
 
             # Rebuilt from main on every push, so it always releases exactly what main holds. The

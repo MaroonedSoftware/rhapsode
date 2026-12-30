@@ -117,3 +117,45 @@ describe('release.mjs version', () => {
         expect(release('pending').out).toBe('1');
     });
 });
+
+describe('release.mjs commit', () => {
+    function mergeRelease(version) {
+        git('switch', '-q', '-c', 'release/next');
+        expect(release('version', version).ok).toBe(true);
+        commit(`Release ${version}`);
+        git('switch', '-q', 'main');
+        git('merge', '-q', '--no-ff', '-m', `Merge ${version}`, 'release/next');
+        git('branch', '-q', '-D', 'release/next');
+        return git('rev-parse', 'HEAD');
+    }
+
+    it('is the merge of the release, however much landed after it', () => {
+        const merged = mergeRelease(moved(1));
+        expect(release('commit').out).toBe(merged);
+        // A change to the same file, which is what a dependency bump makes, and one to another.
+        put(
+            'packages/core/package.json',
+            text('packages/core/package.json')
+                .replace('"private"', '"was-private"')
+                .replace(/\n}\s*$/, ',\n    "x": 1\n}\n'),
+        );
+        put('.changeset/two.md', '---\n---\n\nAnother.\n');
+        commit('later');
+        expect(release('commit').out).toBe(merged);
+    });
+
+    it('is the newest release, not the one before it', () => {
+        mergeRelease(moved(1));
+        put('.changeset/two.md', '---\n---\n\nAnother.\n');
+        commit('later');
+        const second = mergeRelease(moved(1));
+        expect(release('commit').out).toBe(second);
+    });
+
+    it('is a squashed release too', () => {
+        expect(release('version', moved(1)).ok).toBe(true);
+        const squashed = commit('Release');
+        commit('later');
+        expect(release('commit').out).toBe(squashed);
+    });
+});
