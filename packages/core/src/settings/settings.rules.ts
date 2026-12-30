@@ -11,8 +11,20 @@ import type { RhapsodeConfig } from '../config.js';
  */
 
 /** What is wrong with a body or a file as a settings patch, each reason naming its setting. */
-export const reasonsFrom = (issues: readonly { path: PropertyKey[]; message: string }[], whole: string): string[] =>
-    issues.map(issue => `${issue.path.map(String).join('.') || whole}: ${issue.message}`);
+export const reasonsFrom = (issues: readonly { code?: string; path: PropertyKey[]; message: string }[], whole: string): string[] =>
+    issues.map(issue => {
+        const key = issue.path.map(String).join('.') || whole;
+        // The contract states the floor as a pattern, which reads to a person as line noise.
+        return `${key}: ${key === 'management.token' && issue.code === 'invalid_format' ? WEAK_TOKEN : issue.message}`;
+    });
+
+const WEAK_TOKEN = 'shorter than 16 characters, and it lets a caller in from anywhere; `openssl rand -base64 32` makes a good one';
+
+/**
+ * Whether a token already in the state database is one `PATCH /settings` would refuse today, because it
+ * was written before there was a floor.
+ */
+export const isWeakToken = (token: unknown): boolean => token !== undefined && !SettingsPatch.safeParse({ management: { token } }).success;
 
 /** The first entry of `management.origins` that no browser would send, described; `undefined` when all are fine. */
 export function wrongOrigin(origins: readonly string[] | null | undefined): string | undefined {

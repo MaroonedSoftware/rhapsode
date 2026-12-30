@@ -1403,6 +1403,16 @@ what one is built on.
 anywhere. Everything else gets `forbidden`. `GET /catalog` is the exception and answers everybody,
 because it only reads and the licences in it are the thing § 4 promises before install.
 
+**A token is at least 16 characters**, wherever it is written; empty means no token. One character used
+to be accepted, and admitted anybody on the network who tried a few dozen. Nothing limits how fast a
+caller may guess, so the length has to do it alone: 16 characters is 64 bits even when they are only
+hex digits, which is out of reach of guessing over a network, and it is short enough that no token
+anybody generated is refused. Length is all a server can check. It cannot tell a random string from a
+phrase, so generate one: `openssl rand -base64 32`. A shorter token in the config file stops the start,
+as any value the file may not hold does (below). One an earlier version saved in the state database is
+cleared at the start with a warning instead, because nobody can edit that without a server running; the
+file's token then applies, or none, which admits this machine only.
+
 The reason is that the server has no other authentication and binds every interface by default,
 and an install runs pip. A management route open to the LAN is remote code execution for anyone on
 it. The speech routes stay open because the worst a stranger can do with them is make it talk.
@@ -1532,7 +1542,8 @@ Everything else waits for the next start, for a reason each:
 - `log.level` and `server.shutdownGraceMs` are read once, when the server is built.
 
 **Refusals.** A value out of range is `bad_request`, naming the setting: a port outside 1 to 65535,
-a keep-alive below `-1`, a `maxResidentModels` below 1, a negative wait or grace, a `log.level`
+a keep-alive below `-1`, a `management.token` under 16 characters,
+a `maxResidentModels` below 1, a negative wait or grace, a `log.level`
 outside `error`, `warn`, `info`, `debug`, `trace`, an origin that is not an absolute `http` or `https` origin
 with nothing after the host and port. A per-engine setting for an engine that is not in the registry
 is `unknown_engine`. The contract's numbers are coerced, as its booleans are (§ 10, "Installing"),

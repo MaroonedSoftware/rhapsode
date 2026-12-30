@@ -8,7 +8,7 @@ import { CORE_VERSION } from '../core.version.js';
 import { RhapsodeJsonLogger } from '../logging/rhapsode.logger.js';
 import { backupOnUpgrade } from '../state/state.backup.js';
 
-import { checkedConfig } from '../settings/settings.rules.js';
+import { checkedConfig, isWeakToken } from '../settings/settings.rules.js';
 import { StateEnginesSource, StateSettingsSource } from '../state/state.source.js';
 import { STATE_FILE, StateStore } from '../state/state.store.js';
 import type { RhapsodeConfig } from '../config.js';
@@ -105,6 +105,7 @@ export async function loadSettings(configPath: string, logger: Logger = new Rhap
         importManagedFile(store, join(dirname(configPath), MANAGED_FILE));
 
         const operator = checkedConfig(await readSource(new AppConfigSourceJson(configPath), configPath), configPath);
+        dropWeakToken(store, logger);
         const engines = store.engines();
         const known = (id: string) => engines.has(id) || operator.engines?.[id] !== undefined;
 
@@ -142,6 +143,21 @@ function importManagedFile(store: StateStore, path: string): void {
     }
     store.replaceEngines(document.engines ?? {});
     renameSync(path, `${path}.imported`);
+}
+
+/**
+ * Forget a management token written before tokens had a minimum length. protocol.md § 10.
+ *
+ * Not a refusal to start, as the same token in the file is, because a person can edit the file and
+ * nobody can edit the database without a server running. What is left is the file's token, which the
+ * operator wrote, or none, which means this machine only.
+ */
+function dropWeakToken(store: StateStore, logger: Logger): void {
+    if (!isWeakToken(store.setting('management.token'))) return;
+    store.setSetting('management.token', undefined);
+    logger.warn('the management token saved through /settings was shorter than 16 characters, so it has been cleared; set a longer one', {
+        setting: 'management.token',
+    });
 }
 
 /** The operator's file as it was checked, so that what the server merges is what was looked at. */

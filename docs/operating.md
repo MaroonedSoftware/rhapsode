@@ -58,7 +58,7 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "management": {
         // Without this, the install routes answer loopback callers only. With it, a caller
         // presenting it as a bearer token is admitted from anywhere. Those routes run pip, so treat
-        // this as a root password for the box.
+        // this as a root password for the box: 16 characters or more, from `openssl rand -base64 32`.
         "token": null,
         // Browser origins, besides this machine's own, whose pages may call the install routes.
         // A page from anywhere else is refused, token or not. Their hosts are also the names, besides

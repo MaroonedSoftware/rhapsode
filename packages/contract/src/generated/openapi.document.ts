@@ -3018,7 +3018,8 @@ export const OPENAPI_DOCUMENT: OpenApiDocument = {
                             "string",
                             "null"
                         ],
-                        "description": "Empty is no token, even where the file has one."
+                        "pattern": "^(.{16,})?$",
+                        "description": "At least 16 characters. Empty is no token, even where the file has one."
                     },
                     "origins": {
                         "type": [
