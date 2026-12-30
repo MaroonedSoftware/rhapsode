@@ -14,7 +14,7 @@ import {
     useUninstallEngine,
     useWarmEngine,
 } from '../../api/installs.queries';
-import { apiErrorCode } from '../../api/sdk.error';
+import { apiErrorCode, licenseToAccept } from '../../api/sdk.error';
 import { InstallModal } from '../installs/install.modal';
 import { JobPanel } from '../installs/job.panel';
 import { JobsList } from '../installs/jobs.list';
@@ -88,12 +88,21 @@ export function CatalogPage() {
     // The core decides what is behind; the page only counts what it was told, and only what it may rebuild.
     const behind = (catalog.data ?? []).filter(entry => entry.managed && entry.outdated === true && pending(entry.id) === undefined);
 
+    // What the core wants agreed to before it reinstalls, once it has said so, and still shown while
+    // the request that agrees to it is on its way.
+    const relicensed = licenseToAccept(reinstall.error) ?? (reinstall.isPending ? reinstall.variables.accept : undefined);
+    // Read from the catalog as it is now, which a refusal refetches: the licence a dialog shows and
+    // then accepts must be the core's, and not one from before an upgrade.
+    const current = (entry: CatalogEntry | undefined) => catalog.data?.find(candidate => candidate.id === entry?.id) ?? entry;
+    const installEntry = installing && current(installing);
+    const rebuildEntry = rebuilding && current(rebuilding);
+
     const confirmInstall = (pull: string | undefined) => {
-        if (installing === undefined) return;
+        if (installEntry === undefined) return;
         install.mutate(
             // Sent for every engine, not only those whose weights need it: the core checks it either
             // way, and it is the licence the modal put in front of the person who pressed install.
-            { engine: installing.id, ...(pull === undefined ? {} : { pull }), accept: installing.license.weights },
+            { engine: installEntry.id, ...(pull === undefined ? {} : { pull }), accept: installEntry.license.weights },
             {
                 onSuccess: job => {
                     setInstalling(undefined);
@@ -125,10 +134,10 @@ export function CatalogPage() {
 
     const confirmReinstall = () => {
         if (rebuilding === undefined) return;
-        // The licence the dialog showed, as install sends it. The core asks for it only where what the
-        // last install accepted no longer covers the weights, and checks it wherever it is sent. § 10.
+        // The first press sends no licence. If the core refuses for want of one, the dialog shows it and
+        // the next press is somebody agreeing to it. § 10.
         reinstall.mutate(
-            { engine: rebuilding.id, accept: rebuilding.license.weights },
+            { engine: rebuilding.id, ...(relicensed === undefined ? {} : { accept: relicensed }) },
             {
                 onSuccess: job => {
                     setRebuilding(undefined);
@@ -313,7 +322,7 @@ export function CatalogPage() {
             <InstallModal
                 // Keyed, so the next engine's dialog starts with the download ticked again.
                 key={installing?.id}
-                entry={installing}
+                entry={installEntry}
                 onClose={() => setInstalling(undefined)}
                 onConfirm={confirmInstall}
                 installing={install.isPending}
@@ -363,10 +372,11 @@ export function CatalogPage() {
                 onClose={() => setRebuilding(undefined)}
                 onConfirm={confirmReinstall}
                 title={rebuilding ? `Reinstall ${rebuilding.displayName}?` : ''}
-                confirmLabel="Reinstall"
+                confirmLabel={relicensed === undefined ? 'Reinstall' : 'Reinstall under this licence'}
                 tone="default"
                 confirming={reinstall.isPending}
-                error={reinstall.error ?? undefined}
+                // Being asked is not a failure, so it is the question below rather than a red alert.
+                error={relicensed === undefined ? (reinstall.error ?? undefined) : undefined}
             >
                 <Stack gap="xs">
                     <Text size="sm">
@@ -374,11 +384,22 @@ export function CatalogPage() {
                         working until then. Its next request loads the model again, and any package installed into the old virtualenv by hand is not
                         carried over. Its weights stay where they are.
                     </Text>
-                    {rebuilding === undefined || rebuilding.license.weightsCommercialUse ? undefined : (
-                        <>
-                            <LicenseLine license={rebuilding.license} />
-                            <Text size="sm">Reinstalling accepts the weights licence as it stands now.</Text>
-                        </>
+                    {relicensed === undefined ? undefined : (
+                        <Alert color={severityColor.warning} title="The weights licence has to be accepted" role="status">
+                            <Stack gap="xs">
+                                {/* The refetched catalog can land after the refusal. Until it names the same licence, only the name is known. */}
+                                {rebuildEntry?.license.weights === relicensed ? (
+                                    <LicenseLine license={rebuildEntry.license} />
+                                ) : (
+                                    <Text size="sm">
+                                        Weights <b>{relicensed}</b>
+                                    </Text>
+                                )}
+                                <Text size="sm">
+                                    Nobody has accepted this one for {rebuilding?.displayName} here yet. Reinstalling now accepts it.
+                                </Text>
+                            </Stack>
+                        </Alert>
                     )}
                 </Stack>
             </ConfirmModal>

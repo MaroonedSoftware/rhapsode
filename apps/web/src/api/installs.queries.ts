@@ -84,15 +84,15 @@ export function useUninstallEngine() {
 }
 
 /**
- * Rebuild an installed engine beside itself and swap it in. `accept` is the weights licence the
- * dialog showed, sent as install sends it: the core checks it either way, and asks for it only
- * where what the last install accepted no longer covers the weights. § 10.
+ * Rebuild an installed engine beside itself and swap it in. `accept` is the weights licence, sent only
+ * once the core has asked for it and the dialog has shown it: the core knows what was accepted before
+ * and the page does not, so sending it every time accepted new terms nobody had seen. § 10.
  */
 export function useReinstallEngine() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: async ({ engine, accept }: { engine: string; accept: string }) =>
-            unwrap<InstallJob>(await sdk.public.reinstallEngine(engine, { accept })),
+        mutationFn: async ({ engine, accept }: { engine: string; accept?: string }) =>
+            unwrap<InstallJob>(await sdk.public.reinstallEngine(engine, accept === undefined ? {} : { accept })),
         onSettled: () => invalidateAfterJob(queryClient),
     });
 }

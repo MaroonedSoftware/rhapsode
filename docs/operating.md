@@ -429,7 +429,8 @@ installed into the old virtualenv by hand, such as Orpheus's `[llama]` extra abo
 
 An engine whose weights may not be used commercially is reinstalled without asking while the
 catalog names the licence its install accepted. If an upgrade relicensed the weights, "Reinstall
-all" skips it and says so, and its own Reinstall button shows the new licence first. An engine
+all" skips it and says so, and its own Reinstall button shows the new licence and asks. The same goes
+for weights that moved from one commercial licence to another. An engine
 installed by a release that recorded no acceptance asks once. A voice cloned into `/config/voices`
 is untouched either way.
 

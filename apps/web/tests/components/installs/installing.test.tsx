@@ -255,6 +255,25 @@ describe('installing from the page', () => {
         expect(await within(screen.getByRole('dialog')).findByText(/configured in the operator's config file/)).toBeInTheDocument();
     });
 
+    it('shows and accepts the licence the core names now, when an install is refused for an old one', async () => {
+        const user = setupUser();
+        const license = { code: 'MIT', weights: 'Apache-2.0', weightsCommercialUse: true };
+        api.catalog.mockResolvedValueOnce([chatterbox]).mockResolvedValue([{ ...chatterbox, license }]);
+        api.installEngine.mockResolvedValue({
+            status: 400,
+            data: { error: { ...envelope('bad_request', 'which is Apache-2.0').error, acceptLicense: 'Apache-2.0' } },
+        });
+        render(<CatalogPage />);
+
+        await user.click(await screen.findByRole('button', { name: 'Install' }));
+        const dialog = await screen.findByRole('dialog');
+        await user.click(within(dialog).getByRole('button', { name: 'Install under these licences' }));
+        expect(await within(dialog).findByText('Apache-2.0')).toBeInTheDocument();
+        await user.click(within(dialog).getByRole('button', { name: 'Install under these licences' }));
+
+        expect(api.installEngine.mock.calls.map(([, query]) => query.accept)).toEqual(['MIT', 'Apache-2.0']);
+    });
+
     it('offers no install buttons to a page the core will not take them from, and says why', async () => {
         api.installJobs.mockResolvedValue({ status: 403, data: envelope('forbidden', 'management routes answer loopback callers') });
         render(<CatalogPage />);
@@ -388,24 +407,40 @@ describe('installing from the page', () => {
             expect(within(dialog).getByText(/Its next request loads the model again/)).toBeInTheDocument();
             await user.click(within(dialog).getByRole('button', { name: 'Reinstall' }));
 
-            expect(api.reinstallEngine).toHaveBeenCalledWith('chatterbox', { accept: 'MIT' });
+            // No licence: the core knows whether one is needed, and nobody has been shown one.
+            expect(api.reinstallEngine).toHaveBeenCalledWith('chatterbox', {});
             expect(await screen.findByText('Reinstalling Chatterbox')).toBeInTheDocument();
         });
 
-        it('shows weights that may not be used commercially before a reinstall accepts them', async () => {
+        // The second is a move between commercial licences, which used to be accepted without being shown.
+        it.each([
+            ['weights that may not be used commercially', { code: 'MIT', weights: 'CC-BY-NC-4.0', weightsCommercialUse: false }],
+            ['one commercial licence replacing another', { code: 'MIT', weights: 'Apache-2.0', weightsCommercialUse: true }],
+        ])('shows the licence when the core asks for it, and accepts it on the next press: %s', async (_name, license) => {
             const user = setupUser();
-            const license = { code: 'MIT', weights: 'CC-BY-NC-4.0', weightsCommercialUse: false };
-            api.catalog.mockResolvedValue([{ ...stale, license }]);
-            api.reinstallEngine.mockResolvedValue({ status: 202, data: job({ kind: 'reinstall' }) });
+            // The page read the catalog before the upgrade, so what it holds names the old licence.
+            api.catalog.mockResolvedValueOnce([stale]).mockResolvedValue([{ ...stale, license }]);
+            api.reinstallEngine.mockImplementation(async (_engine: string, query: { accept?: string }) => {
+                if (query.accept === license.weights) return { status: 202, data: job({ kind: 'reinstall' }) };
+                const refusal = envelope('bad_request', 'terms have changed').error;
+                return { status: 400, data: { error: { ...refusal, acceptLicense: license.weights } } };
+            });
             render(<CatalogPage />);
 
             const card = (await screen.findByText('rhapsode-engine-chatterbox')).closest('.mantine-Card-root') as HTMLElement;
             await user.click(within(card).getByRole('button', { name: 'Reinstall' }));
             const dialog = await screen.findByRole('dialog');
-            expect(within(dialog).getByText('Reinstalling accepts the weights licence as it stands now.')).toBeInTheDocument();
+            expect(within(dialog).queryByText('The weights licence has to be accepted')).not.toBeInTheDocument();
             await user.click(within(dialog).getByRole('button', { name: 'Reinstall' }));
 
-            expect(api.reinstallEngine).toHaveBeenCalledWith('chatterbox', { accept: 'CC-BY-NC-4.0' });
+            expect(await within(dialog).findByText('The weights licence has to be accepted')).toBeInTheDocument();
+            expect(await within(dialog).findByText(license.weights)).toBeInTheDocument();
+            expect(within(dialog).queryByText('That could not be done')).not.toBeInTheDocument();
+            expect(api.reinstallEngine.mock.calls).toEqual([['chatterbox', {}]]);
+
+            await user.click(within(dialog).getByRole('button', { name: 'Reinstall under this licence' }));
+            await waitFor(() => expect(api.reinstallEngine).toHaveBeenLastCalledWith('chatterbox', { accept: license.weights }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
         });
 
         it('reinstalls everything behind with one request, and follows the first job', async () => {
