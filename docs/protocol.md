@@ -1471,6 +1471,11 @@ name without being listed. A token that arrives through a proxy may be the proxy
 name is checked. **A proxy that attaches the token must send `X-Forwarded-Host`, replacing whatever
 the request carried**, or the core cannot tell what the browser asked for; the image's does.
 
+**Whatever serves the web page must forbid framing it**, with `Content-Security-Policy: frame-ancestors
+'none'`, as the image's nginx does on every response. In a frame on somebody else's site the page is
+still itself: its requests carry its own origin and name, so nothing above can tell that the click on
+Install was drawn by another page laid over it.
+
 **A proxy on this machine does not make its clients local.** The web app's dev server and nginx
 both connect from loopback, and without this rule a web app served to the LAN would hand the LAN
 the install routes. A request from a loopback peer carrying `X-Forwarded-For` is local only if

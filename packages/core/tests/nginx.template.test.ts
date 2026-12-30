@@ -13,4 +13,12 @@ describe('the image’s nginx', () => {
         // Without it every page looks like a caller holding the token. protocol.md § 10.
         expect(template).toMatch(/proxy_set_header X-Forwarded-Host \$http_host;/);
     });
+
+    it('forbids framing on every response, errors and the proxy’s included', () => {
+        const lines = template.split('\n').map(line => line.trim());
+        const headers = lines.filter(line => line.startsWith('add_header'));
+        // `always`, or nginx leaves them off a 403, and none in a location, which would drop the rest there.
+        expect(headers).toEqual([`add_header Content-Security-Policy "frame-ancestors 'none'" always;`, 'add_header X-Frame-Options DENY always;']);
+        expect(lines.indexOf(headers.at(-1)!)).toBeLessThan(lines.findIndex(line => line.startsWith('location ')));
+    });
 });

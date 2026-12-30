@@ -95,6 +95,10 @@ try {
     const index = await fetch(`${site}/try`);
     check(index.ok && (await index.text()).includes('<div id="root">'), 'the page is served, at its own routes as well as /');
 
+    const unframed = response =>
+        response.headers.get('content-security-policy') === "frame-ancestors 'none'" && response.headers.get('x-frame-options') === 'DENY';
+    check(unframed(index) && unframed(await fetch(`${page}/installs/none`)), 'neither the page nor its proxy may be framed, errors included');
+
     const direct = await fetch(`${api}/engines/tone/install`, { method: 'POST' });
     check(direct.status === 403, 'the published API port refuses an install without the token');
 
