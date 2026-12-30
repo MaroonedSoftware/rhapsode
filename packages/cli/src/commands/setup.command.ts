@@ -1,4 +1,3 @@
-import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { wizard, type CliContext, type CommandModule } from '@maroonedsoftware/johnny5';
 
@@ -6,7 +5,7 @@ import { pythonVenv } from '../checks/python.venv.js';
 import { loadCore } from '../lib/core.js';
 import { configPath, displayPath, SERVER_ENTRY, VENV } from '../lib/paths.js';
 import { PYPI_HOSTS, pythonSync } from '../lib/python.sync.js';
-import { readConfig, renderConfig, starterConfig } from '../lib/rhapsode.config.js';
+import { readConfig, starterConfig, writeConfig } from '../lib/rhapsode.config.js';
 
 const run = (ctx: CliContext, command: string, args: string[]) => ctx.shell.runStreaming(command, args, { cwd: ctx.paths.repoRoot });
 
@@ -77,7 +76,7 @@ const command: CommandModule = {
                     validate: value => (/^\d+$/.test(value ?? '') && Number(value) > 0 && Number(value) < 65_536 ? undefined : 'A port number'),
                 });
                 port = Number(answer);
-                writeFileSync(path, renderConfig(starterConfig(port, resolve(ctx.paths.repoRoot, VENV))));
+                writeConfig(path, starterConfig(port, resolve(ctx.paths.repoRoot, VENV)));
                 w.log.success(`wrote ${shown} with the tone engine on ${VENV}`);
             }
 

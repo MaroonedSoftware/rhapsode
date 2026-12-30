@@ -671,6 +671,9 @@ a caller that conflates them either retries a permanent failure forever or disca
 have succeeded on the next pass. A cold start that ran out of its budget is `model_unavailable`, and
 a client that understands that keeps the job rather than writing it off.
 
+**One refusal carries a fourth field.** `acceptLicense` names the weights licence an install or a
+reinstall has to accept (§ 10), and is absent from every other error. Only the core sends it.
+
 **A worker that exits with a status before its handshake has refused to start**, and that is
 `internal`. It has not loaded a model yet, since the handshake comes first, so whatever stopped it
 stops the next attempt too: Breeze TTS 2 on a Mac exits 1 saying it needs an NVIDIA card, and was
@@ -1729,7 +1732,33 @@ acceptance of the licence the client displayed. A catalog that changed between t
 install, because the server was upgraded and the weights relicensed, refuses the install rather
 than accepting terms nobody was shown.
 
-It is asked only where the weights are not for commercial use. A condition on every install is one
+**The refusal names the licence in a field, `acceptLicense`**, so a client knows to show it to
+somebody and ask, and knows what to send if they say yes:
+
+```json
+{
+  "error": {
+    "code": "bad_request",
+    "message": "\"research\" has weights under CC-BY-NC-4.0, which may not be used commercially. Install it with ?accept=CC-BY-NC-4.0 to accept that licence",
+    "retryable": false,
+    "acceptLicense": "CC-BY-NC-4.0"
+  }
+}
+```
+
+Every refusal about `accept` carries it, on an install and a reinstall alike, including one whose
+`accept` named another licence: that client showed somebody terms the catalog has since replaced. A
+client shows the licence the field names, never one it read earlier, and sends the field back only
+once somebody has agreed. Before the field, the wizard looked for `?accept=` in the message, so
+rewording a sentence would have turned its question into a failure.
+
+It is a field on `bad_request` and not a code of its own because of the clients already out. The
+wizard before it asks only when the code is `bad_request` and the message holds `?accept=`, so a new
+code would have stopped it asking. That client sees the code and the message it always did and ignores
+the field, which is why the query stays in the message. It carries the licence too, which a code
+could not.
+
+An install is asked only where the weights are not for commercial use. A condition on every install is one
 a client learns to satisfy without reading, and the refusal is worth something only while it is
 rare. A pull asks nothing: the engine it fetches for was installed, and its licence accepted, or it
 was configured by the operator, whose own file is their decision. A client still does not accept for
@@ -1865,6 +1894,14 @@ no `accepted` (an engine installed by a core that did not record one) or names a
 catalog relicensed the weights, which is the case the rule under "Accepting a weights licence"
 exists for: an upgrade is how a catalog changes). An `accept` that is sent is checked as an
 install's is, and recorded.
+
+**Weights that moved from one licence to another are asked about whatever the new one allows.** Where
+the entry has an `accepted` and it is not the catalog's `weights`, a reinstall without `accept` is
+refused even if `weightsCommercialUse` is `true`: somebody agreed to particular terms, and commercial
+licences differ in what they ask, attribution or share-alike among them. An entry with no
+`accepted` whose weights are commercial is still asked nothing, because nobody was ever asked. So a
+client reinstalls without `accept` first and asks when it is told to. The web page used to send the
+catalog's licence every time, which recorded an acceptance of terms it had not shown anybody.
 
 **`POST /installs/outdated` reinstalls everything behind.** It queues one reinstall for each engine
 this API installed whose `outdated` is `true`, in id order, and answers `202` with them:

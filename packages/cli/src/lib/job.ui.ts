@@ -71,10 +71,22 @@ export function plainUi(ctx: CliContext, yes: boolean): Ui {
 /** Show a job's steps and output until it finishes, then say how it ended. */
 export async function follow(api: ManagementClient, job: InstallJob, title: string, ui: Ui): Promise<InstallJob> {
     const progress = ui.progress(title);
-    const finished = await api.follow(job.id, (event: FeedEvent) => {
-        if (event.kind === 'progress' && event.progress?.status === 'running') progress.step(event.progress.phase);
-        else if (event.kind === 'log' && event.message !== undefined) progress.line(event.message);
-    });
+    let finished: InstallJob;
+    try {
+        finished = await api.follow(
+            job.id,
+            (event: FeedEvent) => {
+                if (event.kind === 'progress' && event.progress?.status === 'running') progress.step(event.progress.phase);
+                else if (event.kind === 'log' && event.message !== undefined) progress.line(event.message);
+            },
+            { onDrop: () => progress.line('the connection dropped; reconnecting') },
+        );
+    } catch (error) {
+        // Not "failed": what went wrong is the watching. The caller says which, under a spinner that
+        // would otherwise still be turning over it.
+        progress.stop(`${title}: stopped following it`);
+        throw error;
+    }
 
     if (finished.state === 'succeeded') {
         progress.stop(`${title}: done`);

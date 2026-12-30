@@ -14,12 +14,15 @@ export function useInstallJobs() {
     return useQuery(installJobsOptions);
 }
 
-export function useInstallJob(id: string | undefined) {
-    return useQuery({
-        queryKey: queryKeys.installs.detail(id ?? ''),
-        queryFn: async () => unwrap<InstallJob>(await sdk.public.installJob(id!)),
-        enabled: id !== undefined,
+/** One job, shared by the panel that shows it and the feed that reads it again when its stream dies. */
+export const installJobOptions = (id: string) =>
+    queryOptions({
+        queryKey: queryKeys.installs.detail(id),
+        queryFn: async () => unwrap<InstallJob>(await sdk.public.installJob(id)),
     });
+
+export function useInstallJob(id: string | undefined) {
+    return useQuery({ ...installJobOptions(id ?? ''), enabled: id !== undefined });
 }
 
 /**
@@ -81,15 +84,15 @@ export function useUninstallEngine() {
 }
 
 /**
- * Rebuild an installed engine beside itself and swap it in. `accept` is the weights licence the
- * dialog showed, sent as install sends it: the core checks it either way, and asks for it only
- * where what the last install accepted no longer covers the weights. § 10.
+ * Rebuild an installed engine beside itself and swap it in. `accept` is the weights licence, sent only
+ * once the core has asked for it and the dialog has shown it: the core knows what was accepted before
+ * and the page does not, so sending it every time accepted new terms nobody had seen. § 10.
  */
 export function useReinstallEngine() {
     const queryClient = useQueryClient();
     return useMutation({
-        mutationFn: async ({ engine, accept }: { engine: string; accept: string }) =>
-            unwrap<InstallJob>(await sdk.public.reinstallEngine(engine, { accept })),
+        mutationFn: async ({ engine, accept }: { engine: string; accept?: string }) =>
+            unwrap<InstallJob>(await sdk.public.reinstallEngine(engine, accept === undefined ? {} : { accept })),
         onSettled: () => invalidateAfterJob(queryClient),
     });
 }

@@ -1,6 +1,8 @@
 import type { ResidentModel } from '@rhapsode/contract';
 import { DateTime } from 'luxon';
 
+import { columns } from './columns.js';
+
 /**
  * The rows of `wizard ps`, as text.
  *
@@ -43,11 +45,5 @@ export const table = (models: ResidentModel[], now: DateTime = DateTime.utc()): 
         ...models.map(model => [model.engine, model.variant, describeSize(model.sizeBytes), describeExpiry(model, now)]),
     ];
 
-    const widths = rows[0]!.map((_, column) => Math.max(...rows.map(row => row[column]!.length)));
-    return rows.map(row =>
-        row
-            .map((cell, column) => (column === row.length - 1 ? cell : cell.padEnd(widths[column]!)))
-            .join('  ')
-            .trimEnd(),
-    );
+    return columns(rows);
 };

@@ -1,10 +1,10 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { configPath, displayPath } from '../../src/lib/paths.js';
-import { localEngines, readConfig, renderConfig, starterConfig } from '../../src/lib/rhapsode.config.js';
+import { localEngines, readConfig, starterConfig, writeConfig } from '../../src/lib/rhapsode.config.js';
 
 const scratch = (): string => mkdtempSync(join(tmpdir(), 'rhapsode-cli-'));
 
@@ -27,8 +27,14 @@ describe('readConfig', () => {
 
     it('reads back what starterConfig writes', () => {
         const path = join(scratch(), 'rhapsode.config.json');
-        writeFileSync(path, renderConfig(starterConfig(8080, '/abs/venv')));
+        writeConfig(path, starterConfig(8080, '/abs/venv'));
         expect(readConfig(path)).toEqual({ status: 'ok', config: { server: { port: 8080 }, engines: { tone: { venv: '/abs/venv' } } } });
+    });
+
+    it('writes it for its owner alone, since management.token goes in it', () => {
+        const path = join(scratch(), 'rhapsode.config.json');
+        writeConfig(path, starterConfig(8080, '/abs/venv'));
+        expect(statSync(path).mode & 0o777).toBe(0o600);
     });
 });
 

@@ -137,6 +137,8 @@ class FetchRequest(BaseModel):
 # server was not". A caller that conflates them either retries a permanent failure forever or
 # discards work that would have succeeded on the next pass.
 class ErrorDetail(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     # A closed set that § 9 grows at the end. A reader that meets a code from a newer contract must
     # not lose the envelope over it: `message` and `retryable` are the two fields that decide what
     # the caller does next, and they parse fine. The core falls back to `internal` for the code and
@@ -144,6 +146,8 @@ class ErrorDetail(BaseModel):
     code: Annotated[Literal["bad_request", "unknown_engine", "unknown_voice", "unsupported", "model_unavailable", "oom", "overloaded", "internal", "forbidden", "conflict"] | UnknownValue, ReadsUnknown]
     message: str
     retryable: bool
+    # The weights licence to show somebody and send as `accept`. Core only. § 10.
+    accept_license: str | None = Field(alias="acceptLicense", default=None)
 
 class WorkerHealth(BaseModel):
     model_config = ConfigDict(populate_by_name=True, protected_namespaces=())

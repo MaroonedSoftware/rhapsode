@@ -138,6 +138,10 @@ An engine's weights normally arrive on its first load, which for Chatterbox's `t
 `/speak` that waits about 75 seconds on a 3.8 GB download, and for Kokoro's `fp16` 205 MB. `POST /engines/{id}/pull` (or the wizard's
 offer to pull) downloads them ahead of time, without loading anything.
 
+`pnpm wizard uninstall kokoro`, or **Uninstall** on the web page, removes an engine the server
+installed. The wizard asks first, and a script has to pass `--yes`. An engine with a job running is
+refused until the job ends.
+
 Uninstalling removes the virtualenv and leaves downloaded weights where the engine put them.
 Chatterbox's are in `~/.cache/huggingface`, 9.7 GB for all three variants. Kokoro's are in
 `~/.cache/rhapsode/kokoro`, or wherever `RHAPSODE_KOKORO_WEIGHTS` points. Orpheus's are in
@@ -435,7 +439,8 @@ installed into the old virtualenv by hand, such as Orpheus's `[llama]` extra abo
 
 An engine whose weights may not be used commercially is reinstalled without asking while the
 catalog names the licence its install accepted. If an upgrade relicensed the weights, "Reinstall
-all" skips it and says so, and its own Reinstall button shows the new licence first. An engine
+all" skips it and says so, and its own Reinstall button shows the new licence and asks. The same goes
+for weights that moved from one commercial licence to another. An engine
 installed by a release that recorded no acceptance asks once. A voice cloned into `/config/voices`
 is untouched either way.
 
@@ -629,6 +634,19 @@ no copy and no list of its own. Back that directory up if the voices matter; del
 deletes the voice. Cloning and deleting answer this machine only, like installing, and a clip is
 limited to 25 MB. `docs/protocol.md` § 7 has the rules.
 
+The web page's Try panel makes, blends and deletes voices, and so does the wizard:
+
+```bash
+pnpm wizard voices list chatterbox
+pnpm wizard voices clone chatterbox narrator_03 clip.wav --label "Narrator 03"
+pnpm wizard voices blend kokoro host "af_bella(2)+af_sky(1)"
+pnpm wizard voices delete chatterbox narrator_03
+```
+
+An engine that clones by continuing from the clip, such as Dia, also needs `--transcript` with the
+words spoken in it. Cloning or blending to an id that exists replaces that voice without asking.
+Deleting asks first, and a script has to pass `--yes`.
+
 Kokoro keeps a created voice as `<id>.npz` in the same store, the style vector itself, whether it
 came from a blend or an upload. A blend is resolved when it is made, so deleting a voice it was mixed
 from leaves it as it was. To bring a Kokoro-FastAPI voice across, one it ships that Kokoro's own file
@@ -732,7 +750,7 @@ behind: see "Upgrading" above. Both are absent for a remote engine, which has no
 
 `GET /update` is the one to poll for a release, once a day or less: it answers `updateAvailable`
 without waiting on GitHub. From a checkout, `pnpm wizard update --exit-code` exits 2 when a release
-is out or an engine is behind, for a monitor that wants a status rather than JSON.
+is out or an engine is behind, and 1 when it could not find out, for a monitor that wants a status rather than JSON.
 
 `residency.waiting` above zero with `blockedBy` set is the case that looks like a hang and is not: at
 `maxResidentModels: 1`, a five-minute synthesis on one engine makes a request for another wait. It

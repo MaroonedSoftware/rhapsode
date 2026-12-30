@@ -3,11 +3,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import type { FeedEvent, FeedProgress } from '@maroonedsoftware/rhapsode-sdk';
 
 import { BASE_URL } from './client';
-import { invalidateAfterJob } from './installs.queries';
+import { installJobOptions, invalidateAfterJob } from './installs.queries';
 import { queryKeys } from './query.keys';
+import { isUnreachable } from './sdk.error';
 
 /** Output lines kept on screen. An install of Chatterbox prints a few hundred; the tail is what explains a failure. */
 const KEPT_LINES = 400;
+
+/** Before a closed stream is opened again. The browser's own reconnect waits about as long. */
+export const REOPEN_MS = 3000;
 
 export interface JobFeed {
     /** The step the job last reported, and whether it finished. */
@@ -30,6 +34,11 @@ export interface JobFeed {
  * honours, so a dropped connection loses no lines. The stream stays open after the job ends, by
  * design (a server-closed stream makes `EventSource` reconnect forever), so this closes it on the
  * last event: a `progress` whose status is no longer `running`. protocol.md § 10.
+ *
+ * It reconnects only from a dropped connection. An answer that is not a 200, which is what a proxy
+ * gives while the core restarts, closes it for good, and the panel then sat on its last step with
+ * nothing to say why. So a closed stream reads the job again: a refusal or a finished job is the
+ * answer and the panel shows it, and a job still going gets a new stream.
  */
 export function useJobFeed(jobId: string | undefined): JobFeed {
     const queryClient = useQueryClient();
@@ -45,13 +54,38 @@ export function useJobFeed(jobId: string | undefined): JobFeed {
                 return { ...current, ...change(current), jobId };
             });
 
-        const source = new EventSource(`${BASE_URL}/installs/${encodeURIComponent(jobId)}/events`);
-        source.onopen = () => update(() => ({ live: true }));
-        source.onerror = () => update(() => ({ live: false }));
+        let source: EventSource;
+        let reopening: ReturnType<typeof setTimeout> | undefined;
+        let left = false;
+        // A new `EventSource` cannot be given a `Last-Event-ID`, so the core replays the job from its
+        // start. What was already drawn is skipped by id rather than drawn twice.
+        let lastId = 0;
 
-        source.addEventListener('server.feed', message => {
+        const recover = async () => {
+            let next: () => void;
+            try {
+                const job = await queryClient.fetchQuery({ ...installJobOptions(jobId), staleTime: 0 });
+                if (job.state === 'succeeded' || job.state === 'failed') {
+                    if (!left) void invalidateAfterJob(queryClient);
+                    return;
+                }
+                next = open;
+            } catch (error) {
+                // A refusal is final: a restarted core has forgotten the job, and what else it says
+                // about jobs has changed with it. A core that is not there yet may come back.
+                if (!isUnreachable(error)) {
+                    if (!left) void invalidateAfterJob(queryClient);
+                    return;
+                }
+                next = () => void recover();
+            }
+            if (!left) reopening = setTimeout(next, REOPEN_MS);
+        };
+
+        const onFeed = (message: Event) => {
             const event = readEvent((message as MessageEvent<string>).data);
-            if (event === undefined) return;
+            if (event === undefined || event.id <= lastId) return;
+            lastId = event.id;
 
             if (event.kind === 'log' && event.message !== undefined) {
                 const line = event.message;
@@ -66,15 +100,29 @@ export function useJobFeed(jobId: string | undefined): JobFeed {
                     void queryClient.invalidateQueries({ queryKey: queryKeys.installs.detail(jobId) });
                 }
             }
-        });
+        };
 
         // The resume point fell out of the core's buffer. The lines in between are gone; the job's
         // own state is not, so read it again.
-        source.addEventListener('resync', () => {
-            void queryClient.invalidateQueries({ queryKey: queryKeys.installs.detail(jobId) });
-        });
+        const onResync = () => void queryClient.invalidateQueries({ queryKey: queryKeys.installs.detail(jobId) });
 
-        return () => source.close();
+        const open = () => {
+            source = new EventSource(`${BASE_URL}/installs/${encodeURIComponent(jobId)}/events`);
+            source.onopen = () => update(() => ({ live: true }));
+            source.onerror = () => {
+                update(() => ({ live: false }));
+                if (source.readyState === EventSource.CLOSED) void recover();
+            };
+            source.addEventListener('server.feed', onFeed);
+            source.addEventListener('resync', onResync);
+        };
+        open();
+
+        return () => {
+            left = true;
+            clearTimeout(reopening);
+            source.close();
+        };
     }, [jobId, queryClient]);
 
     return feed.jobId === jobId ? feed : EMPTY;

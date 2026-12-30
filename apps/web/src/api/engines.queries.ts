@@ -31,8 +31,7 @@ export function useVoices(engine: string | undefined) {
 }
 
 export interface Spoken {
-    url: string;
-    bytes: number;
+    audio: Blob;
     milliseconds: number;
 }
 
@@ -45,11 +44,12 @@ export function speakBody(request: EngineSpeakRequest): EngineSpeakRequest {
 }
 
 /**
- * One line, spoken, as a playable URL.
+ * One line, spoken, as a finished file.
  *
  * `stream: false`, because the page plays a finished file and § 6 says a buffered request reports a
  * failure strictly better: every refusal is still an ordinary envelope rather than a cut-off body.
- * The caller revokes the URL when it replaces it.
+ * The bytes and not a URL to them: a URL holds its audio until somebody revokes it, and a page left
+ * mid-request has nobody left to. Whoever plays it makes the URL, and so is there to release it.
  */
 export function useSpeak() {
     const queryClient = useQueryClient();
@@ -57,7 +57,7 @@ export function useSpeak() {
         mutationFn: async (request: EngineSpeakRequest): Promise<Spoken> => {
             const started = performance.now();
             const audio = unwrap<Blob>(await sdk.public.speak(speakBody(request)));
-            return { url: URL.createObjectURL(audio), bytes: audio.size, milliseconds: Math.round(performance.now() - started) };
+            return { audio, milliseconds: Math.round(performance.now() - started) };
         },
         // A speak may have loaded a model or changed the variant, which is what `current` reports.
         onSettled: (_data, _error, request) => {
@@ -73,7 +73,7 @@ export interface DialogueAsk extends Omit<DialogueRequest, 'format' | 'stream'> 
 }
 
 /**
- * A conversation in one take, as a playable URL. Buffered for the reason `useSpeak` is, and it
+ * A conversation in one take, as a finished file. Buffered for the reason `useSpeak` is, and it
  * invalidates the same documents, since it loads a model the same way.
  */
 export function useDialogue() {
@@ -82,7 +82,7 @@ export function useDialogue() {
         mutationFn: async ({ engine, ...request }: DialogueAsk): Promise<Spoken> => {
             const started = performance.now();
             const audio = unwrap<Blob>(await sdk.public.dialogue(engine, { ...request, format: 'wav', stream: false }));
-            return { url: URL.createObjectURL(audio), bytes: audio.size, milliseconds: Math.round(performance.now() - started) };
+            return { audio, milliseconds: Math.round(performance.now() - started) };
         },
         onSettled: (_data, _error, request) => {
             void queryClient.invalidateQueries({ queryKey: queryKeys.engine.capabilities(request.engine) });

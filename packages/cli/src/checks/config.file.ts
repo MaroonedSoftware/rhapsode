@@ -1,10 +1,9 @@
-import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Check } from '@maroonedsoftware/johnny5';
 
 import { loadCore } from '../lib/core.js';
 import { configPath, displayPath, VENV } from '../lib/paths.js';
-import { readConfig, renderConfig, starterConfig } from '../lib/rhapsode.config.js';
+import { readConfig, starterConfig, writeConfig } from '../lib/rhapsode.config.js';
 
 /**
  * The config file exists, parses, and names at least one engine. The server starts without one and
@@ -30,7 +29,7 @@ export const configFile: Check = {
         if (readConfig(path).status !== 'missing') return { ok: false, message: 'the file exists; fix it by hand rather than have it overwritten' };
         const core = await loadCore();
         if (!core) return { ok: false, message: 'the core is not built, so its default port is unknown', fixHint: 'Run `pnpm build` first.' };
-        writeFileSync(path, renderConfig(starterConfig(core.DEFAULTS.port, resolve(ctx.paths.repoRoot, VENV))));
+        writeConfig(path, starterConfig(core.DEFAULTS.port, resolve(ctx.paths.repoRoot, VENV)));
         return { ok: true, message: `wrote ${displayPath(ctx.paths.repoRoot, path)} with the tone engine` };
     },
 };

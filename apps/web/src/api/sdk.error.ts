@@ -13,6 +13,8 @@ export class ApiRefusal extends Error {
         readonly status: number,
         readonly code: string,
         message: string,
+        /** The weights licence somebody has to accept first, where that is why. § 10. */
+        readonly acceptLicense?: string,
     ) {
         super(message);
         this.name = 'ApiRefusal';
@@ -25,7 +27,12 @@ type Declared<T> = { status: number; data?: T | ErrorBody };
 export function unwrap<T>(result: Declared<T>): T {
     if (result.status >= 400) {
         const envelope = (result.data as ErrorBody | undefined)?.error;
-        throw new ApiRefusal(result.status, envelope?.code ?? 'internal', envelope?.message ?? `the server answered ${result.status}`);
+        throw new ApiRefusal(
+            result.status,
+            envelope?.code ?? 'internal',
+            envelope?.message ?? `the server answered ${result.status}`,
+            envelope?.acceptLicense,
+        );
     }
     return result.data as T;
 }
@@ -35,6 +42,11 @@ export function apiErrorCode(error: unknown): string | undefined {
     if (error instanceof ApiRefusal) return error.code;
     if (error instanceof SdkError) return (error.body as ErrorBody | undefined)?.error?.code;
     return undefined;
+}
+
+/** The weights licence the core wants accepted before it does this, or undefined for any other failure. */
+export function licenseToAccept(error: unknown): string | undefined {
+    return error instanceof ApiRefusal ? error.acceptLicense : undefined;
 }
 
 /** A sentence for an alert: the one the core wrote when there is one, otherwise the caller's. */

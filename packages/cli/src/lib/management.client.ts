@@ -1,3 +1,5 @@
+import { setTimeout } from 'node:timers/promises';
+
 import {
     Capabilities,
     CatalogEntry,
@@ -8,6 +10,7 @@ import {
     ResidencyDetail,
     Settings,
     UpdateStatus,
+    Voice,
     type SettingsPatch,
     type License,
 } from '@rhapsode/contract';
@@ -25,6 +28,8 @@ export class ManagementError extends Error {
         message: string,
         readonly code: string | undefined,
         readonly status: number,
+        /** The weights licence somebody has to accept first, where that is why. § 10. */
+        readonly acceptLicense?: string,
     ) {
         super(message);
         this.name = 'ManagementError';
@@ -42,6 +47,32 @@ export class ServerUnreachable extends Error {
     }
 }
 
+/** A web page answered where the API should have. The fix is in the address, so the message is it. */
+export class WebPageAnswered extends Error {
+    constructor(base: string) {
+        super(
+            `${base} answered with a web page rather than the management API. ` +
+                (base.endsWith('/api')
+                    ? 'Point --server at the rhapsode server itself.'
+                    : `If that is rhapsode's own page, use --server ${base}/api`),
+        );
+        this.name = 'WebPageAnswered';
+    }
+}
+
+/**
+ * The server stopped answering while a job was being followed, so how the job ended is not known.
+ *
+ * Its own error because neither of the others is true of it: the job was accepted and may well be
+ * running, so "start the server and run this again" would ask for a second install of the first.
+ */
+export class JobLost extends Error {
+    constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'JobLost';
+    }
+}
+
 /** Loopback by address rather than `localhost`, which can resolve to an address the guard refuses. */
 export const serverBase = (port: number, override?: string): string => (override ?? `http://127.0.0.1:${port}`).replace(/\/+$/, '');
 
@@ -51,6 +82,30 @@ export const describeLicense = (license: License): string =>
 
 /** A job's last event: a `progress` whose status is no longer `running`. The client closes on it. */
 export const isFinal = (event: FeedEvent): boolean => event.kind === 'progress' && event.progress?.status !== 'running';
+
+/** A job that will not change again. */
+const isFinished = (job: InstallJob): boolean => job.state === 'succeeded' || job.state === 'failed';
+
+/** Worth asking again: nothing answered, or a proxy in front of the core said the core did not. */
+const isTransient = (error: unknown): boolean =>
+    error instanceof ServerUnreachable || (error instanceof ManagementError && [502, 503, 504].includes(error.status));
+
+/** How long to wait before reopening a dropped stream, and how many times running to find nobody there. */
+export interface ReconnectOptions {
+    delayMs: number;
+    attempts: number;
+}
+
+/** Half a minute, which outlasts a proxy reloading or a laptop changing networks. */
+const RECONNECT: ReconnectOptions = { delayMs: 1000, attempts: 30 };
+
+export interface FollowOptions {
+    /** The stream dropped and is about to be reopened. */
+    onDrop?: () => void;
+}
+
+/** A voice to make: from a file, or mixed from voices the engine has, and never both. § 7. */
+export type NewVoice = { id: string; label?: string } & ({ reference: File; transcript?: string } | { blend: string });
 
 export interface SseFrame {
     id?: number;
@@ -96,6 +151,7 @@ export class ManagementClient {
     constructor(
         readonly base: string,
         private readonly token?: string,
+        private readonly reconnect: ReconnectOptions = RECONNECT,
     ) {}
 
     async catalog(): Promise<CatalogEntry[]> {
@@ -116,6 +172,12 @@ export class ManagementClient {
     async reinstall(engine: string, accept?: string): Promise<InstallJob> {
         const query = accept === undefined ? '' : `?accept=${encodeURIComponent(accept)}`;
         return InstallJob.parse(await this.json('POST', `/engines/${encodeURIComponent(engine)}/reinstall${query}`));
+    }
+
+    /** Stop an engine's worker and delete its virtualenv. Only one this server installed. § 10. */
+    async uninstall(engine: string): Promise<void> {
+        // A 204, so there is no body to read.
+        await this.send('DELETE', `/engines/${encodeURIComponent(engine)}`);
     }
 
     /** A reinstall for every outdated engine this server installed, and what it skipped. § 10. */
@@ -159,6 +221,29 @@ export class ManagementClient {
         return Capabilities.parse(await this.json('GET', `/engines/${encodeURIComponent(engine)}/capabilities`));
     }
 
+    /** An engine's voices, built in and made. Starts the worker, like `capabilities`. § 7. */
+    async voices(engine: string): Promise<Voice[]> {
+        return Voice.array().parse(await this.json('GET', `/engines/${encodeURIComponent(engine)}/voices`));
+    }
+
+    /** Make a voice, as the multipart form the web page sends. An id that exists is replaced. § 7. */
+    async createVoice(engine: string, voice: NewVoice): Promise<Voice> {
+        const form = new FormData();
+        form.set('id', voice.id);
+        if (voice.label !== undefined) form.set('label', voice.label);
+        if ('blend' in voice) {
+            form.set('blend', voice.blend);
+        } else {
+            if (voice.transcript !== undefined) form.set('transcript', voice.transcript);
+            form.set('reference', voice.reference, voice.reference.name);
+        }
+        return Voice.parse(await this.json('POST', `/engines/${encodeURIComponent(engine)}/voices`, form));
+    }
+
+    async deleteVoice(engine: string, voice: string): Promise<void> {
+        await this.send('DELETE', `/engines/${encodeURIComponent(engine)}/voices/${encodeURIComponent(voice)}`);
+    }
+
     async job(id: string): Promise<InstallJob> {
         return InstallJob.parse(await this.json('GET', `/installs/${encodeURIComponent(id)}`));
     }
@@ -184,38 +269,107 @@ export class ManagementClient {
         return Settings.parse(await this.json('PATCH', '/settings', patch));
     }
 
-    /** Stream a job's events to `onEvent` until its last one, then hang up and return the job. */
-    async follow(id: string, onEvent: (event: FeedEvent) => void): Promise<InstallJob> {
+    /**
+     * Stream a job's events to `onEvent` until the job ends, and return it as it ended.
+     *
+     * The job belongs to the server and outlives the connection, so a stream that breaks says nothing
+     * about it: an install behind a proxy that reloaded used to be reported as failed while it went on
+     * to succeed. A dropped stream is reopened from the last event seen, and the job itself is read
+     * each time, because that is what says how it ended when its last event was missed. § 10.
+     */
+    async follow(id: string, onEvent: (event: FeedEvent) => void, { onDrop }: FollowOptions = {}): Promise<InstallJob> {
+        const seen: { lastEventId?: number } = {};
+        let ended = false;
+        let connected = false;
+        let failures = 0;
+        for (;;) {
+            try {
+                // Not reopened once the last event has arrived: nothing would follow it, and the core
+                // holds a finished job's stream open.
+                if (!ended) {
+                    ended = await this.stream(id, seen, onEvent, () => {
+                        connected = true;
+                        failures = 0;
+                    });
+                }
+                const job = await this.job(id);
+                if (ended || isFinished(job)) return job;
+                failures = 0;
+            } catch (error) {
+                // Jobs live in memory, and one running at shutdown is stopped. § 10.
+                if (connected && error instanceof ManagementError && error.status === 404) {
+                    throw new JobLost(
+                        'the server restarted and no longer knows this job. If it was still running it was stopped, so run this again',
+                        {
+                            cause: error,
+                        },
+                    );
+                }
+                if (!isTransient(error)) throw error;
+                failures += 1;
+                if (failures >= this.reconnect.attempts) {
+                    throw new JobLost(
+                        `lost touch with ${this.base} while following job ${id}. It may still be running there: GET ${this.base}/installs/${id} says how it ended`,
+                        { cause: error },
+                    );
+                }
+            }
+            if (!ended) onDrop?.();
+            await setTimeout(this.reconnect.delayMs);
+        }
+    }
+
+    /** One connection to a job's events. Whether the job's last one arrived before it closed. */
+    private async stream(id: string, seen: { lastEventId?: number }, onEvent: (event: FeedEvent) => void, onOpen: () => void): Promise<boolean> {
         const controller = new AbortController();
-        const response = await this.send('GET', `/installs/${encodeURIComponent(id)}/events`, undefined, controller.signal);
+        const response = await this.send('GET', `/installs/${encodeURIComponent(id)}/events`, {
+            signal: controller.signal,
+            ...(seen.lastEventId === undefined ? {} : { headers: { 'last-event-id': String(seen.lastEventId) } }),
+        });
         if (response.body === null) throw new ManagementError('the events stream had no body', undefined, response.status);
+        onOpen();
 
         const frames = new SseFrames();
         const decoder = new TextDecoder();
+        const reader = response.body.getReader();
         try {
-            for await (const chunk of response.body) {
-                for (const frame of frames.push(decoder.decode(chunk, { stream: true }))) {
+            for (;;) {
+                // Only the read is a network failure. One thrown by `onEvent` or by a frame that does
+                // not parse is a bug, and asking again would repeat it.
+                const { done, value } = await reader.read().catch((error: unknown) => {
+                    throw new ServerUnreachable(this.base, { cause: error });
+                });
+                if (done) return false;
+                for (const frame of frames.push(decoder.decode(value, { stream: true }))) {
+                    // The resume point fell out of the replay buffer, and the last event may have gone
+                    // with it, so waiting for one here could wait for ever. § 10.
+                    if (frame.event === 'resync' && isFinished(await this.job(id))) return true;
                     if (frame.event !== 'server.feed' || frame.data === undefined) continue;
                     const event = FeedEvent.parse(JSON.parse(frame.data));
+                    seen.lastEventId = event.id;
                     onEvent(event);
-                    if (isFinal(event)) return await this.job(id);
+                    if (isFinal(event)) return true;
                 }
             }
         } finally {
             controller.abort();
         }
-        // The server closed first, which it only does on shutdown. The job says how far it got.
-        return this.job(id);
     }
 
     private async json(method: string, path: string, body?: unknown): Promise<unknown> {
-        const response = await this.send(method, path, body);
+        const response = await this.send(method, path, { body });
         return response.json();
     }
 
-    private async send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
-        const headers: Record<string, string> = {};
-        if (body !== undefined) headers['content-type'] = 'application/json';
+    private async send(
+        method: string,
+        path: string,
+        { body, signal, headers: extra }: { body?: unknown; signal?: AbortSignal; headers?: Record<string, string> } = {},
+    ): Promise<Response> {
+        const headers: Record<string, string> = { ...extra };
+        // A form's type carries the boundary only `fetch` knows, so it is left to say it.
+        const form = body instanceof FormData;
+        if (body !== undefined && !form) headers['content-type'] = 'application/json';
         if (this.token !== undefined && this.token !== '') headers.authorization = `Bearer ${this.token}`;
 
         let response: Response;
@@ -223,19 +377,30 @@ export class ManagementClient {
             response = await fetch(`${this.base}${path}`, {
                 method,
                 headers,
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
                 ...(signal === undefined ? {} : { signal }),
             });
         } catch (error) {
             throw new ServerUnreachable(this.base, { cause: error });
         }
 
+        // The page's server hands its index.html to any path it does not know, so a `--server` that
+        // named the page got a 200 and "Unexpected token '<'". A gateway's error is HTML as well and
+        // the address is not what is wrong there, so only the answers a page's server gives count.
+        const html = response.headers.get('content-type')?.includes('text/html') === true;
+        if (html && (response.ok || response.status === 404 || response.status === 405)) {
+            await response.body?.cancel();
+            throw new WebPageAnswered(this.base);
+        }
+
         if (!response.ok) {
-            const parsed = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } } | undefined;
+            const parsed = (await response.json().catch(() => undefined)) as
+                { error?: { code?: string; message?: string; acceptLicense?: string } } | undefined;
             throw new ManagementError(
                 parsed?.error?.message ?? `${method} ${path} answered ${response.status}`,
                 parsed?.error?.code,
                 response.status,
+                parsed?.error?.acceptLicense,
             );
         }
         return response;
