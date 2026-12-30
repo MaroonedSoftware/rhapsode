@@ -1,11 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { RhapsodeJsonLogger } from '../src/logging/rhapsode.logger.js';
 import type { EngineEntry } from '../src/registry/engine.registry.js';
 import type { WorkerClient } from '../src/workers/worker.client.js';
-import { LocalWorkerHandle, RemoteWorkerHandle, type SupervisorOptions } from '../src/workers/worker.handle.js';
+import { LocalWorkerHandle, refuseSharedDirectory, RemoteWorkerHandle, type SupervisorOptions } from '../src/workers/worker.handle.js';
 
 const silent = () => new RhapsodeJsonLogger('error', () => {});
 
@@ -155,5 +158,46 @@ describe('a local worker handle', () => {
         await started(client, child).stop('evict');
 
         expect(client.closed).toBe(1);
+    });
+});
+
+describe('the socket directory', () => {
+    const uid = process.getuid!();
+    let parent: string;
+    let directory: string;
+
+    beforeEach(() => {
+        parent = mkdtempSync(join(tmpdir(), 'rh-dir-'));
+        directory = join(parent, 'sockets');
+        mkdirSync(directory, { mode: 0o700 });
+    });
+    afterEach(() => rmSync(parent, { recursive: true, force: true }));
+
+    it('is accepted when it is this user’s alone', async () => {
+        await expect(refuseSharedDirectory(directory)).resolves.toBeUndefined();
+    });
+
+    it.each([0o755, 0o770, 0o701, 0o777])('is refused at mode %o, saying how to mend it', async mode => {
+        chmodSync(directory, mode);
+        await expect(refuseSharedDirectory(directory)).rejects.toThrow(`chmod 700 ${directory}`);
+    });
+
+    it('is refused when another user made it first', async () => {
+        // A test cannot chown, so it asks as somebody else about a directory this user owns.
+        await expect(refuseSharedDirectory(directory, uid + 1)).rejects.toThrow(/belongs to another user/);
+    });
+
+    it('is judged by where a link leads, not by the link', async () => {
+        const link = join(parent, 'link');
+        symlinkSync(directory, link);
+        await expect(refuseSharedDirectory(link)).resolves.toBeUndefined();
+        chmodSync(directory, 0o755);
+        await expect(refuseSharedDirectory(link)).rejects.toThrow(/open to other users/);
+    });
+
+    it('stops a worker from starting, before anything is spawned', async () => {
+        chmodSync(directory, 0o755);
+        const handle = new LocalWorkerHandle('tone', { ...entry, command: '/nowhere' }, { ...options, socketDir: directory }, silent(), () => {});
+        await expect(handle.ensureUp()).rejects.toThrow(/open to other users/);
     });
 });

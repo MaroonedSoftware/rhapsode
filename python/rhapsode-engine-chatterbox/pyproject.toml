@@ -14,6 +14,8 @@ dependencies = [
     # Used directly, to turn a finished waveform into PCM. torch brings it too, but depending on it
     # through torch would make the adapter's own conversion untestable without several gigabytes.
     "numpy>=1.26",
+    # Reads how long a reference clip is from its header. Upstream brings it too, through librosa.
+    "soundfile>=0.12",
     # Brings torch and several gigabytes of weights with it, which is exactly why every engine gets
     # its own virtualenv. The repository's shared dev venv installs this package with --no-deps, so
     # the adapter's own logic is under test without any of that.

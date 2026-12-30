@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildServer } from '../src/server.js';
 import { RhapsodeJsonLogger } from '../src/logging/rhapsode.logger.js';
-import { SpeakStreamSession } from '../src/speak/speak.stream.session.js';
+import { MAX_FRAME_BYTES, MAX_UNSPOKEN_CHARACTERS, SpeakStreamSession } from '../src/speak/speak.stream.session.js';
 import type { SpeakServices } from '../src/speak/speak.pipeline.js';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -261,6 +261,63 @@ describe('SpeakStreamSession', () => {
             await settled();
             expect(h.socket.sent.at(-1)).toMatchObject({ type: 'error', error: { code: 'bad_request' } });
         }
+    });
+
+    it('does not count a wait for the card as the client’s silence', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const { socket, frame } = harness(1_000, 5_000);
+            await frame({ type: 'start', engine: 'tone' });
+            await vi.advanceTimersByTimeAsync(5_001);
+            await settled();
+            expect(socket.sent).toEqual([{ type: 'ready', engine: 'tone', variant: 'plain' }]);
+            // And the clock starts from there.
+            await vi.advanceTimersByTimeAsync(1_001);
+            expect(socket.closedWith).toBe(1011);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        ['in one frame', ['a'.repeat(MAX_UNSPOKEN_CHARACTERS + 1)]],
+        // The first is being spoken, so it no longer counts; the rest fill the cutter past the cap.
+        ['a sentence at a time', Array.from({ length: 102 }, () => `${'word '.repeat(199)}end. `)],
+    ])('ends a session holding more text than it may, %s', async (_name, texts) => {
+        const { socket, frame, release } = harness();
+        await frame({ type: 'start', engine: 'tone' });
+        for (const text of texts) await frame({ type: 'text', text });
+
+        expect(socket.sent.at(-1)).toMatchObject({ type: 'error', error: { code: 'bad_request', message: expect.stringContaining('100000') } });
+        expect(socket.closedWith).toBe(1011);
+        expect(release).toHaveBeenCalledOnce();
+    });
+
+    it('counts text a flush has queued', async () => {
+        const { socket, frame } = harness();
+        await frame({ type: 'start', engine: 'tone' });
+        const half = 'word '.repeat(MAX_UNSPOKEN_CHARACTERS / 10);
+        for (let index = 0; index < 3; index++) {
+            await frame({ type: 'text', text: half });
+            await frame({ type: 'flush' });
+        }
+        expect(socket.closedWith).toBe(1011);
+    });
+
+    it('takes as much text as it may hold', async () => {
+        const { socket, frame } = harness();
+        await frame({ type: 'start', engine: 'tone' });
+        await frame({ type: 'text', text: 'a'.repeat(MAX_UNSPOKEN_CHARACTERS) });
+        expect(socket.closedWith).toBeUndefined();
+    });
+
+    it('bounds the frames that pile up behind a start still waiting for the card', async () => {
+        const { socket, frame } = harness(60_000, 60_000);
+        await frame({ type: 'start', engine: 'tone' });
+        const text = 'a'.repeat(MAX_FRAME_BYTES / 4);
+        for (let index = 0; index < 4; index++) await frame({ type: 'text', text });
+        expect(socket.sent.at(-1)).toMatchObject({ type: 'error', error: { code: 'bad_request' } });
+        expect(socket.closedWith).toBe(1011);
     });
 
     it('releases a lease that arrives after the client has gone', async () => {

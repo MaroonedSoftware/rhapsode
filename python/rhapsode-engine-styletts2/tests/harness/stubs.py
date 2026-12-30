@@ -88,6 +88,19 @@ def clip(seconds: float = 3.0, pitch: int = 1) -> bytes:
     return buffer.getvalue()
 
 
+def soundfile_module() -> types.ModuleType:
+    """soundfile's `info`, for WAV only, through the standard library. Anything else is unreadable, as a
+    file libsndfile could not decode is."""
+    soundfile = types.ModuleType("soundfile")
+
+    def info(source: Any) -> types.SimpleNamespace:
+        with wave.open(source, "rb") as opened:
+            return types.SimpleNamespace(frames=opened.getnframes(), samplerate=opened.getframerate())
+
+    soundfile.info = info  # type: ignore[attr-defined]
+    return soundfile
+
+
 def weights(directory: Path) -> Path:
     """The snapshot the hub would hand back: upstream's reference clips, zipped as it zips them."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -115,5 +128,6 @@ def install(recorder: Recorder | None = None) -> Recorder:
     recorder = recorder or Recorder()
     FakeStyleTTS2.recorder = recorder
     engine.UpstreamStyleTTS2 = FakeStyleTTS2  # type: ignore[assignment,misc]
+    sys.modules["soundfile"] = soundfile_module()
     sys.modules["huggingface_hub"] = hub(recorder, weights(Path(tempfile.mkdtemp(prefix="styletts2-hub-"))))
     return recorder

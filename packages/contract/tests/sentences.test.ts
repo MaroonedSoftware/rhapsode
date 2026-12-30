@@ -54,6 +54,17 @@ describe('SentenceCutter', () => {
         expect(cutter.next()).toBeUndefined();
     });
 
+    it('takes a piece from a long backlog without measuring the whole of it', () => {
+        // Quadratic, this took minutes. Generous, so that it fails for the shape and not the machine.
+        const cutter = new SentenceCutter(300);
+        cutter.push('A sentence of ordinary length goes here. '.repeat(2440));
+        expect(cutter.pending).toBe(100_040);
+        let pieces = 0;
+        while (cutter.next() !== undefined) pieces++;
+        expect(pieces).toBeGreaterThan(300);
+        expect(cutter.pending).toBeLessThan(300);
+    }, 20_000);
+
     it('packs only up to the limit', () => {
         const cutter = new SentenceCutter(12);
         cutter.push('One. Two words. Three more. And');

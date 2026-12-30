@@ -128,14 +128,27 @@ export class SentenceCutter {
         this.#text += text;
     }
 
+    /** How many characters have arrived and not been taken. */
+    get pending(): number {
+        return this.#text.length;
+    }
+
     /** The next piece ready to speak, or undefined until more text arrives. */
     next(): string | undefined {
         const text = this.#text;
-        const ends = [...text.matchAll(SENTENCE_END)].filter(match => match.index < text.length && match.index > 0);
+        // Up to the first end past the limit and no further. Every end in the backlog used to be found
+        // and measured from the start of the text for every piece, which is quadratic in the backlog:
+        // 0.7 s a piece with 25,000 characters waiting and 8.9 s with 100,000, measured on a busy Mac, all
+        // of it on the thread that serves everybody else.
+        let chosen: RegExpExecArray | undefined;
+        for (const match of text.matchAll(SENTENCE_END)) {
+            if (match.index === 0 || match.index >= text.length) continue;
+            const fits = length(text.slice(0, match.index).trim()) <= this.limit;
+            if (chosen === undefined || fits) chosen = match;
+            if (this.#first || !fits) break;
+        }
 
-        if (ends.length > 0) {
-            const fitting = ends.filter(match => length(text.slice(0, match.index).trim()) <= this.limit);
-            const chosen = this.#first || fitting.length === 0 ? ends[0]! : fitting.at(-1)!;
+        if (chosen !== undefined) {
             const sentence = text.slice(0, chosen.index).trim();
             if (length(sentence) <= this.limit) {
                 this.#consume(chosen.index + chosen[0].length);

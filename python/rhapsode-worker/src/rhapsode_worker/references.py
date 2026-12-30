@@ -9,16 +9,43 @@ rather than each adapter writing the same twenty lines.
 
 from __future__ import annotations
 
+import io
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Generic, TypeVar
+
+from .errors import BadRequest
 
 T = TypeVar("T")
 
 #: A clip as it is on disk: its path, its modification time and its size. A re-recorded voice under
 #: the same id is a different key, so it is analysed again without anybody having to say so.
 Key = tuple[str, int, int]
+
+
+def check_reference_length(reference: bytes, longest_seconds: float, advice: str = "") -> None:
+    """Refuse a clip longer than `longest_seconds` from its header, before a sample is decoded.
+
+    The upload cap is 25 MB of file, and a compressed file is not the size of its audio: 25 MB of FLAC
+    silence is about two days of it (an hour was 546 KB, measured), and decoding that to find out it is
+    too long is what takes the memory.
+    `advice` ends the refusal, for an engine with something to say about what does clone well.
+
+    A header can be wrong, so an adapter that decodes the clip as well bounds the read itself. The
+    import is here because only an engine that clones from audio has soundfile.
+    """
+    import soundfile
+
+    try:
+        info = soundfile.info(io.BytesIO(reference))
+        seconds = info.frames / info.samplerate
+    except Exception as error:
+        raise BadRequest(f"the reference audio could not be read: {error}") from error
+    if seconds > longest_seconds:
+        raise BadRequest(
+            f"the reference is {seconds:.1f} s, and this engine takes at most {longest_seconds:g} s{advice}"
+        )
 
 
 class ReferenceCache(Generic[T]):

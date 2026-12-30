@@ -45,6 +45,8 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "workers": {
         // Keep this short. A unix socket path is limited to about 100 bytes and the failure is an
         // opaque EINVAL at bind time; rhapsode checks the length and refuses with a better message.
+        // It must belong to the user the server runs as and be closed to everybody else (chmod 700),
+        // or no engine starts. Under systemd, RuntimeDirectory=rhapsode needs RuntimeDirectoryMode=0700.
         "socketDir": "/run/rhapsode",
         // Each local worker keeps its cloned voices in <voiceDir>/<engine>. An engine's own `env`
         // can name RHAPSODE_VOICE_DIR instead. Default ~/.rhapsode/voices.
@@ -58,10 +60,11 @@ exception: the file's entry for an engine wins over the one an install recorded 
     "management": {
         // Without this, the install routes answer loopback callers only. With it, a caller
         // presenting it as a bearer token is admitted from anywhere. Those routes run pip, so treat
-        // this as a root password for the box.
+        // this as a root password for the box: 16 characters or more, from `openssl rand -base64 32`.
         "token": null,
         // Browser origins, besides this machine's own, whose pages may call the install routes.
-        // A page from anywhere else is refused, token or not.
+        // A page from anywhere else is refused, token or not. Their hosts are also the names, besides
+        // localhost and any IP address, that a caller without the token may address this box by.
         "origins": []
     },
 
@@ -96,6 +99,9 @@ exception: the file's entry for an engine wins over the one an install recorded 
     }
 }
 ```
+
+The server checks this file when it starts and does not start on a value it cannot use, or on a key it
+does not know: the message names each one. Leave a setting out, or write `null`, for its default.
 
 An engine entry with a `venv` is local and gets a process; one with a `url` is remote and does not.
 That is the only difference, and everything above the transport is the same code.
@@ -531,6 +537,12 @@ token, by RFC 6750's alphabet, is not presented and the log says so, since nginx
 That makes the page's port the key to the install routes, which run pip, and it is why compose
 publishes both ports on `127.0.0.1` only. Publishing the page to your LAN gives everyone on it that
 key. The API port without the page is safe to widen: installs there still need the token.
+
+The page's port answers `/api`'s management routes only on names it knows, because a page on a name
+pointed at this machine could otherwise read them with the proxy's token: `localhost`, any IP address,
+and the hosts in `management.origins`. So `curl http://tower:8081/api/installs` is refused until
+`http://tower:8081` is listed, and works by address without it. Another proxy in front of this one
+must pass the browser's `Host` on, as Caddy does and nginx does with `proxy_set_header Host $http_host`.
 
 The wizard installs through the page's proxy, with no token on the host:
 

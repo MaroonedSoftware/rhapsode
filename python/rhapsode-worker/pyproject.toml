@@ -58,8 +58,9 @@ files = ["src"]
 
 # torch is imported inside a try/except for device detection and must never become a dependency, so
 # that an adapter with onnxruntime and no torch can still install this SDK. Its absence is normal.
+# soundfile likewise: only an engine that clones from audio calls what needs it, and depends on it.
 [[tool.mypy.overrides]]
-module = ["torch.*", "uvicorn.*"]
+module = ["torch.*", "uvicorn.*", "soundfile"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

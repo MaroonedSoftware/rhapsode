@@ -60,11 +60,14 @@ export const managementModule = (settings: RhapsodeConfig): ServerKitModule => (
  */
 export const managementGuard: onRequestAsyncHookHandler = async request => {
     const forwardedFor = request.headers['x-forwarded-for'];
-    const origin = request.headers.origin;
+    const forwardedHost = request.headers['x-forwarded-host'];
+    const { origin, host } = request.headers;
     await request.container.get(PolicyService).assert(MANAGEMENT_ACCESS_POLICY, {
         ip: request.ip,
         ...(forwardedFor === undefined ? {} : { forwardedFor: Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor }),
         ...(origin === undefined ? {} : { origin }),
+        ...(host === undefined ? {} : { host }),
+        ...(forwardedHost === undefined ? {} : { forwardedHost: Array.isArray(forwardedHost) ? forwardedHost.join(',') : forwardedHost }),
         session: request.authenticationSession,
     });
 };

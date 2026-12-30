@@ -20,6 +20,20 @@ const KEEP_ALIVE = EngineSpeakRequest.shape.keepAliveSeconds;
  */
 export const IDLE_MS = 60_000;
 
+/**
+ * The most text a session may have sent and not yet had spoken. § 6. Text arrives far faster than it
+ * can be said, and all of it is held here, so without a number one socket could fill the core's memory.
+ * About an hour and a half of speech, and several times the longest answer a model writes.
+ */
+export const MAX_UNSPOKEN_CHARACTERS = 100_000;
+
+/**
+ * The most bytes one frame may be, and all the frames waiting behind a `start` together. Enough for
+ * `MAX_UNSPOKEN_CHARACTERS` with every one of them escaped as JSON's six-byte `\uXXXX`. ws would
+ * otherwise take a frame of 100 MiB, and the text in it has to be parsed before it can be counted.
+ */
+export const MAX_FRAME_BYTES = 1024 * 1024;
+
 /** What `start` asked for, once it has been checked. */
 interface Started {
     engineId: string;
@@ -47,7 +61,12 @@ export class SpeakStreamSession {
     #started?: Started;
     #cutter?: SentenceCutter;
     #queued: string[] = [];
+    /** How many characters `#queued` holds, kept rather than summed, since a text frame asks every time. */
+    #queuedCharacters = 0;
+    /** Bytes of frames received and not yet handled, which pile up while a `start` waits for the card. */
+    #waiting = 0;
     #index = 0;
+    #starting = false;
     #speaking = false;
     #ending = false;
     #closed = false;
@@ -61,7 +80,19 @@ export class SpeakStreamSession {
         private readonly idleMs = IDLE_MS,
     ) {
         socket.on('message', (data, isBinary) => {
-            this.#frames = this.#frames.then(() => this.#frame(data, isBinary)).catch(error => this.#fail(error));
+            if (this.#closed) return;
+            const bytes = sizeOf(data);
+            this.#waiting += bytes;
+            if (this.#waiting > MAX_FRAME_BYTES) {
+                this.#fail(new RhapsodeError('bad_request', `more than ${MAX_FRAME_BYTES} bytes of frames are waiting; send text as it is written`));
+                return;
+            }
+            this.#frames = this.#frames
+                .then(() => {
+                    this.#waiting -= bytes;
+                    return this.#frame(data, isBinary);
+                })
+                .catch(error => this.#fail(error));
         });
         socket.on('close', () => this.#close());
         socket.on('error', () => this.#close());
@@ -83,20 +114,31 @@ export class SpeakStreamSession {
 
         if (this.#started === undefined) {
             if (frame.type !== 'start') throw new RhapsodeError('bad_request', 'the first frame is `{ "type": "start", "engine": … }`');
+            // The wait for a card another engine is using, and for a model to load, is the server's
+            // and not the client's silence, so the idle clock does not run through it.
+            this.#starting = true;
             await this.#start(frame);
+            this.#starting = false;
+            this.#arm();
             return;
         }
 
         switch (frame.type) {
             case 'text':
                 if (typeof frame.text !== 'string') throw new RhapsodeError('bad_request', '`text` frames carry a string `text`');
+                if (this.#queuedCharacters + this.#cutter!.pending + frame.text.length > MAX_UNSPOKEN_CHARACTERS) {
+                    throw new RhapsodeError(
+                        'bad_request',
+                        `more than ${MAX_UNSPOKEN_CHARACTERS} characters are waiting to be spoken; wait for \`spoken\` frames before sending more`,
+                    );
+                }
                 this.#cutter!.push(frame.text);
                 break;
             case 'flush':
-                this.#queued.push(...this.#cutter!.rest());
+                this.#flush();
                 break;
             case 'end':
-                this.#queued.push(...this.#cutter!.rest());
+                this.#flush();
                 this.#ending = true;
                 break;
             case 'start':
@@ -151,10 +193,20 @@ export class SpeakStreamSession {
         this.#send({ type: 'ready', engine: engineId, variant });
     }
 
+    /** Everything that has arrived, finished or not, into the queue. */
+    #flush(): void {
+        for (const piece of this.#cutter!.rest()) {
+            this.#queued.push(piece);
+            this.#queuedCharacters += piece.length;
+        }
+    }
+
     /** Speak the next piece if the worker is free and one is ready, and end once nothing is left. */
     #pump(): void {
         if (this.#speaking || this.#closed || this.#started === undefined) return;
-        const piece = this.#queued.shift() ?? this.#cutter!.next();
+        const queued = this.#queued.shift();
+        this.#queuedCharacters -= queued?.length ?? 0;
+        const piece = queued ?? this.#cutter!.next();
         if (piece === undefined) {
             if (this.#ending) {
                 this.#send({ type: 'done' });
@@ -237,12 +289,12 @@ export class SpeakStreamSession {
         if (!this.#closed && this.socket.readyState === this.socket.OPEN) this.socket.send(JSON.stringify(frame));
     }
 
-    /** Reset the idle clock. It fires only while nothing is being spoken. */
+    /** Reset the idle clock. It fires only while nothing is being started or spoken. */
     #arm(): void {
         clearTimeout(this.#idle);
         if (this.#closed) return;
         this.#idle = setTimeout(() => {
-            if (this.#speaking) return this.#arm();
+            if (this.#speaking || this.#starting) return this.#arm();
             this.#fail(new RhapsodeError('bad_request', `nothing arrived for ${this.idleMs / 1000} s, so this session is closed`));
         }, this.idleMs);
     }
@@ -256,3 +308,7 @@ export class SpeakStreamSession {
         this.#started?.lease.release();
     }
 }
+
+/** ws hands a message over as one buffer, or as its fragments. */
+const sizeOf = (data: Buffer | ArrayBuffer | Buffer[]): number =>
+    Array.isArray(data) ? data.reduce((sum, part) => sum + part.byteLength, 0) : data.byteLength;

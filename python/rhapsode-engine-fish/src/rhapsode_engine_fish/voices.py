@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from rhapsode_worker import BadRequest, CreateVoiceRequest, Unsupported
+from rhapsode_worker import BadRequest, CreateVoiceRequest, Unsupported, check_reference_length
 
 #: What to clone from. Upstream names no length, so this is the range every other engine here asks
 #: for until real weights say otherwise.
@@ -53,13 +53,9 @@ def store(voice_dir: Path, request: CreateVoiceRequest) -> Path:
     if not request.reference:
         raise BadRequest("the reference audio is empty")
 
+    advice = f"; {REFERENCE_SECONDS[0]:g} to {REFERENCE_SECONDS[1]:g} s clones best"
+    check_reference_length(request.reference, LONGEST_SECONDS, advice)
     audio = decoded(request.reference)
-    seconds = audio.size / SAMPLE_RATE
-    if seconds > LONGEST_SECONDS:
-        raise BadRequest(
-            f"the reference is {seconds:.1f} s; Fish takes at most {LONGEST_SECONDS:g} s, and "
-            f"{REFERENCE_SECONDS[0]:g} to {REFERENCE_SECONDS[1]:g} s clones best"
-        )
 
     voice_dir.mkdir(parents=True, exist_ok=True)
     clip = voice_dir / f"{request.id}.wav"
@@ -112,9 +108,15 @@ def decoded(data: bytes) -> np.ndarray:
     import soundfile
 
     try:
-        audio, rate = soundfile.read(io.BytesIO(data), dtype="float32", always_2d=True)
+        with soundfile.SoundFile(io.BytesIO(data)) as clip:
+            # Bounded, because a header that understates the clip has got past the check on it.
+            rate = clip.samplerate
+            longest = int(LONGEST_SECONDS * rate)
+            audio = clip.read(longest + 1, dtype="float32", always_2d=True)
     except Exception as error:
         raise BadRequest(f"the reference audio could not be read: {error}") from error
+    if len(audio) > longest:
+        raise BadRequest(f"the reference is longer than its header says, and than {LONGEST_SECONDS:g} s")
     mono = np.asarray(audio, dtype=np.float32).mean(axis=1)
     return _resampled(mono, int(rate))
 

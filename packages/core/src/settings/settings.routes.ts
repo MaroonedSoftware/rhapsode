@@ -5,6 +5,7 @@ import { SettingsPatch } from '@rhapsode/contract';
 import { RhapsodeError } from '../errors/rhapsode.error.js';
 import { isLocalCaller } from '../management/management.access.policy.js';
 import { managementGuard } from '../management/management.module.js';
+import { reasonsFrom } from './settings.rules.js';
 import { SettingsService } from './settings.service.js';
 
 /**
@@ -20,8 +21,8 @@ export const settingsRoutes: FastifyPluginAsync = async app => {
         const parsed = SettingsPatch.safeParse(request.body ?? {});
         if (!parsed.success) {
             // Named by setting, because the page shows a refusal as it stands and a person reads it.
-            const reasons = parsed.error.issues.map(issue => `${issue.path.join('.') || 'the body'}: ${issue.message}`);
-            throw new RhapsodeError('bad_request', `the body is not a settings patch. ${reasons.join('; ')}`);
+            const reasons = reasonsFrom(parsed.error.issues, 'the body').join('; ');
+            throw new RhapsodeError('bad_request', `the body is not a settings patch. ${reasons}`);
         }
         const forwardedFor = request.headers['x-forwarded-for'];
         const settings = request.container.get(SettingsService);

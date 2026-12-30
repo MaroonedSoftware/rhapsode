@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import sys
+import types
 import wave
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,27 @@ class TestCreating:
     ) -> None:
         # Trimming would leave a transcript that no longer matches the clip.
         with pytest.raises(BadRequest, match="at most"):
+            create(engine(tmp_path), reference=clip(seconds=LONGEST_SECONDS + 1))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_clip_too_long_is_refused_from_its_header_without_being_decoded(
+        self, dia: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A 25 MB upload can hold two days of compressed silence, so decoding it to measure it is the harm.
+        def opened(*_: object) -> None:
+            raise AssertionError("decoded")
+
+        monkeypatch.setattr(sys.modules["soundfile"], "SoundFile", opened)
+        with pytest.raises(BadRequest, match="at most 20 s"):
+            create(engine(tmp_path), reference=clip(seconds=LONGEST_SECONDS + 1))
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_header_that_understates_the_clip_does_not_get_it_decoded_whole(
+        self, dia: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        claimed = types.SimpleNamespace(frames=1, samplerate=24_000)
+        monkeypatch.setattr(sys.modules["soundfile"], "info", lambda _source: claimed)
+        with pytest.raises(BadRequest, match="longer than its header says"):
             create(engine(tmp_path), reference=clip(seconds=LONGEST_SECONDS + 1))
         assert list(tmp_path.iterdir()) == []
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import sys
+import types
 import wave
 from pathlib import Path
 from typing import Any
@@ -263,6 +265,31 @@ class TestVoices:
         with wave.open(str(tmp_path / "voices" / "narrator.wav"), "rb") as kept:
             assert kept.getframerate() == SAMPLE_RATE
             assert abs(kept.getnframes() - 6 * SAMPLE_RATE) <= 1
+
+    def test_a_clip_too_long_is_refused_from_its_header_without_being_decoded(
+        self, fish: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A 25 MB upload can hold two days of compressed silence, so decoding it to measure it is the harm.
+        def opened(*_: object) -> None:
+            raise AssertionError("decoded")
+
+        monkeypatch.setattr(sys.modules["soundfile"], "SoundFile", opened)
+        with pytest.raises(BadRequest, match="at most 20 s"):
+            engine(tmp_path).create_voice(
+                CreateVoiceRequest(id="narrator", reference=clip(LONGEST_SECONDS + 1), transcript="x")
+            )
+        assert not (tmp_path / "voices").exists()
+
+    def test_a_header_that_understates_the_clip_does_not_get_it_decoded_whole(
+        self, fish: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        claimed = types.SimpleNamespace(frames=1, samplerate=24_000)
+        monkeypatch.setattr(sys.modules["soundfile"], "info", lambda _source: claimed)
+        with pytest.raises(BadRequest, match="longer than its header says"):
+            engine(tmp_path).create_voice(
+                CreateVoiceRequest(id="narrator", reference=clip(LONGEST_SECONDS + 1), transcript="x")
+            )
+        assert not (tmp_path / "voices").exists()
 
     def test_a_clip_too_long_is_refused(self, fish: Recorder, tmp_path: Path) -> None:
         with pytest.raises(BadRequest, match="at most"):

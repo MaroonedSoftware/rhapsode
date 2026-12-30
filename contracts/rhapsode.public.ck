@@ -562,7 +562,7 @@ contract SettingsInstallPatch: {
 }
 
 contract SettingsManagementPatch: {
-    token?: null | string                       # Empty is no token, even where the file has one.
+    token?: null | string(regex=/^(.{16,})?$/)  # At least 16 characters. Empty is no token, even where the file has one.
     origins?: null | array(string)              # The whole list, replacing the file's rather than adding to it.
 }
 

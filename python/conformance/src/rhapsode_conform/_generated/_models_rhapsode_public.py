@@ -113,7 +113,7 @@ class SettingsInstallPatch(BaseModel):
     python: str | None = None
 
 class SettingsManagementPatch(BaseModel):
-    # Empty is no token, even where the file has one.
+    # At least 16 characters. Empty is no token, even where the file has one.
     token: str | None = None
     # The whole list, replacing the file's rather than adding to it.
     origins: list[str] | None = None

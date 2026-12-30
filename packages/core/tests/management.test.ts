@@ -136,6 +136,54 @@ describe('pages in a browser', () => {
     });
 });
 
+describe('a page on a rebound name', () => {
+    // What the browser sends once evil.example resolves here: a same-origin GET, so no Origin.
+    const get = (app: Awaited<ReturnType<typeof start>>['app'], url: string, headers: Record<string, string>, remoteAddress = '127.0.0.1') =>
+        app.inject({ method: 'GET', url, headers, remoteAddress });
+
+    it.each(['/guarded', '/settings', '/installs', '/installs/x', '/installs/x/events'])('cannot read %s', async url => {
+        const { app } = await start();
+        const response = await get(app, url, { host: 'evil.example:8080' });
+
+        expect(response.statusCode).toBe(403);
+        expect(response.json().error.message).toMatch(/evil\.example:8080.*management\.origins/);
+    });
+
+    it('cannot read through the proxy that attaches the token for it', async () => {
+        const { app } = await start({ management: { token: 's3cret' } });
+        const response = await get(app, '/guarded', {
+            host: '127.0.0.1:8080',
+            'x-forwarded-host': 'evil.example:8081',
+            'x-forwarded-for': '172.17.0.1',
+            authorization: 'Bearer s3cret',
+        });
+        expect(response.statusCode).toBe(403);
+    });
+
+    it('cannot vouch for itself with an X-Forwarded-Host of its own', async () => {
+        const { app } = await start();
+        expect((await get(app, '/guarded', { host: 'evil.example', 'x-forwarded-host': 'localhost' })).statusCode).toBe(403);
+    });
+
+    it('is refused where any proxy in a chain was asked for its name', async () => {
+        const { app } = await start();
+        expect((await get(app, '/guarded', { host: 'localhost', 'x-forwarded-host': 'localhost, evil.example' })).statusCode).toBe(403);
+    });
+
+    it.each(['localhost:8080', '127.0.0.1:8080', '[::1]:8080', '192.168.1.5:8081', 'tower', 'tower:8080'])('is not what %s is', async host => {
+        const { app } = await start({ management: { origins: ['http://tower:8081'], token: 's3cret' } });
+        expect((await get(app, '/guarded', { host })).statusCode).toBe(200);
+        const proxied = { host: '127.0.0.1:8080', 'x-forwarded-host': host, 'x-forwarded-for': '172.17.0.1', authorization: 'Bearer s3cret' };
+        expect((await get(app, '/guarded', proxied)).statusCode).toBe(200);
+    });
+
+    it('is not a client that holds the token itself, which may use any name for the box', async () => {
+        const { app } = await start({ management: { token: 's3cret' } });
+        const response = await get(app, '/guarded', { host: 'tower.lan:8080', authorization: 'Bearer s3cret' }, '10.0.0.5');
+        expect(response.statusCode).toBe(200);
+    });
+});
+
 describe('a proxy on this machine', () => {
     it('does not make the client it forwarded for local', async () => {
         // The web app's dev server and nginx both connect from loopback. Without this, serving the
@@ -194,6 +242,25 @@ describe('OriginRule', () => {
     ])('%s is %s', (origin, expected) => {
         // Absent is not a page, so the rule has nothing to say about it and leaves it to the route.
         expect(rule.admits(origin)).toBe(expected);
+    });
+});
+
+describe('OriginRule.admitsHost', () => {
+    const rule = new OriginRule(['http://tower:8081', 'https://[fd00::5]']);
+
+    it.each([
+        [undefined, true],
+        ['LOCALHOST:8080', true],
+        ['TOWER', true],
+        ['[fd00::5]:8081', true],
+        ['', false],
+        ['tower.evil.example', false],
+        ['localhost.evil.example', false],
+        ['127.0.0.1.nip.io', false],
+        ['evil.example@127.0.0.1', false],
+        ['evil.example#localhost', false],
+    ])('%s is %s', (host, expected) => {
+        expect(rule.admitsHost(host)).toBe(expected);
     });
 });
 

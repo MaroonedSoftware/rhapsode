@@ -13,6 +13,7 @@ import type { StateStore } from '../state/state.store.js';
 import { resolveUpdateSettings, type UpdateSettings } from '../update/update.settings.js';
 import { defaultSocketDir } from '../workers/worker.handle.js';
 import { resolveWorkerOptions } from '../workers/worker.module.js';
+import { wrongOrigin } from './settings.rules.js';
 
 /**
  * Every setting: what the running process uses, where each came from, and what waits for a restart.
@@ -79,14 +80,8 @@ export class SettingsService {
             const engine = engineOf(key);
             if (engine !== undefined && !this.engines.has(engine)) throw RhapsodeError.unknownEngine(engine, this.engines.ids());
         }
-        for (const origin of patch.management?.origins ?? []) {
-            if (!isOrigin(origin)) {
-                throw new RhapsodeError(
-                    'bad_request',
-                    `"${origin}" in management.origins is not an origin: that is a scheme, a host and a port, such as http://tower:8081, with nothing after them`,
-                );
-            }
-        }
+        const origin = wrongOrigin(patch.management?.origins);
+        if (origin !== undefined) throw new RhapsodeError('bad_request', origin);
         this.refuseLockout(patch, caller, store, changes);
 
         store.transaction(() => {
@@ -227,16 +222,6 @@ function flatten(patch: SettingsPatch): Change[] {
 }
 
 const engineOf = (key: string): string | undefined => (key.startsWith('engines.') ? key.split('.')[1] : undefined);
-
-/** `http://tower:8081`, exactly: what a browser sends as `Origin`, and nothing a browser never would. */
-function isOrigin(text: string): boolean {
-    try {
-        const url = new URL(text);
-        return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === text;
-    } catch {
-        return false;
-    }
-}
 
 interface Resolved {
     values: SettingsValues;

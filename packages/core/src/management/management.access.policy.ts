@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 import { type AuthenticationSession, invalidAuthenticationSession } from '@maroonedsoftware/authentication';
 import { BasePolicyService, Policy, type PolicyContext, type PolicyEnvelope, type PolicyResult } from '@maroonedsoftware/policies';
 import { DateTime } from 'luxon';
@@ -12,6 +14,10 @@ export interface ManagementAccessContext extends PolicyContext {
     forwardedFor?: string;
     /** The `Origin` a browser attached, absent from curl, the wizard, and a same-origin GET. */
     origin?: string;
+    /** The `Host` the request was addressed to, absent only from an HTTP/1.0 client, which no browser is. */
+    host?: string;
+    /** `X-Forwarded-Host`, when a proxy in front of the core set it: the `Host` the proxy was asked for. */
+    forwardedHost?: string;
     session: AuthenticationSession;
 }
 
@@ -31,6 +37,35 @@ export class OriginRule {
     admits(origin: string | undefined): boolean {
         return origin === undefined || isLoopbackOrigin(origin) || this.allowedOrigins.includes(origin);
     }
+
+    /**
+     * Whether a page loaded from this `Host` can only be one this box served: a name for this machine,
+     * an address, or the host of an origin the operator named.
+     *
+     * An address is admitted whoever's it is, because rebinding works by changing what a name
+     * resolves to, and an address resolves to nothing else. Refusing them would refuse every page and
+     * script that reaches the box as `http://192.168.1.5:8081` and stop no attack. The port is not
+     * compared, for the same reason: what is being recognised is the name.
+     */
+    admitsHost(host: string | undefined): boolean {
+        if (host === undefined) return true;
+        const name = hostnameOf(host);
+        if (name === undefined) return false;
+        return (
+            name === 'localhost' || isIP(name) !== 0 || this.allowedOrigins.some(origin => hostnameOf(origin.replace(/^https?:\/\//, '')) === name)
+        );
+    }
+}
+
+/** The name in a `Host` header, as the URL parser spells it, or `undefined` for one that is not a host. */
+function hostnameOf(host: string): string | undefined {
+    // Anything that would end the host or begin a userinfo: `evil.example@127.0.0.1` is not 127.0.0.1.
+    if (/[\s@/?#\\]/.test(host)) return undefined;
+    try {
+        return new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '');
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -45,7 +80,13 @@ export class OriginRule {
  * make their browser POST to localhost, and the browser is a loopback caller. A cross-site
  * `POST /engines/tone/install` from `Origin: https://evil.example` answered 202 and installed. A
  * browser always names the page's origin on a cross-site request and on every POST, and a page
- * cannot forge it, so refusing a foreign `Origin` closes that and DNS rebinding with it.
+ * cannot forge it, so refusing a foreign `Origin` closes that, and closes a rebound page's writes.
+ *
+ * It does not close a rebound page's reads. A same-origin `GET` carries no `Origin`, and to the
+ * browser a page on `http://evil.example:8080` whose name now resolves to 127.0.0.1 is same-origin
+ * with this server. That page could read `/settings` and every job, and through the image's page port
+ * it did so with the token nginx attaches. The one thing such a request cannot hide is the name it
+ * was sent to, so `Host` is checked as well.
  */
 export class ManagementAccessPolicy extends Policy<ManagementAccessContext> {
     constructor(private readonly origins: OriginRule = new OriginRule()) {
@@ -57,11 +98,26 @@ export class ManagementAccessPolicy extends Policy<ManagementAccessContext> {
             const reason = `management routes do not answer pages from ${context.origin}; add it to management.origins if it is yours`;
             return this.deny(reason, { message: reason }, { ip: context.ip, origin: context.origin });
         }
-        if (isLocalCaller(context.ip, context.forwardedFor)) return this.allow();
-        if (context.session !== invalidAuthenticationSession) return this.allow();
+        const authenticated = context.session !== invalidAuthenticationSession;
+        if (!authenticated && !isLocalCaller(context.ip, context.forwardedFor)) {
+            const reason = 'management routes answer loopback callers, or a caller presenting management.token as a bearer token';
+            return this.deny(reason, { message: reason }, { ip: context.ip, forwardedFor: context.forwardedFor });
+        }
 
-        const reason = 'management routes answer loopback callers, or a caller presenting management.token as a bearer token';
-        return this.deny(reason, { message: reason }, { ip: context.ip, forwardedFor: context.forwardedFor });
+        // A page cannot know the token, so a caller that presents it itself is no rebound page and may
+        // use any name for this box. Behind a proxy the token may be the proxy's own, as nginx's is.
+        if (authenticated && context.forwardedHost === undefined) return this.allow();
+
+        // Both, because only a proxy's word is in the second, and a page talking to the core directly
+        // can write that header itself. A chain of proxies lists one host each.
+        const foreign = [context.host, ...(context.forwardedHost?.split(',').map(host => host.trim()) ?? [])].find(
+            host => !this.origins.admitsHost(host),
+        );
+        if (foreign !== undefined) {
+            const reason = `management routes do not answer to the name ${foreign}; add http://${foreign} to management.origins if it is yours, or use an address`;
+            return this.deny(reason, { message: reason }, { ip: context.ip, host: context.host, forwardedHost: context.forwardedHost });
+        }
+        return this.allow();
     }
 }
 

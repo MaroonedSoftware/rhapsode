@@ -23,6 +23,8 @@ from typing import Any
 
 import numpy as np
 
+from harness.audio import soundfile_module
+
 
 class _Build:
     def __init__(self, name: str) -> None:
@@ -76,6 +78,7 @@ def install() -> None:
     hub = types.ModuleType("huggingface_hub")
     hub.snapshot_download = lambda **arguments: ""  # type: ignore[attr-defined]
     sys.modules["huggingface_hub"] = hub
+    sys.modules["soundfile"] = soundfile_module()
 
     tts = types.ModuleType("chatterbox.tts")
     tts.ChatterboxTTS = _Factory("original")  # type: ignore[attr-defined]
