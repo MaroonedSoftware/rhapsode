@@ -677,7 +677,9 @@ leaves the queue, evicts nothing and loads nothing. Once it is being spoken, the
 request to the worker, and the worker stops the engine at its next chunk. Both halves hold for
 `stream: false` as much as for `stream: true`: a buffered answer that nobody will read costs the same
 card as a streamed one. The one thing that is not stopped is a load already running, because no engine
-can be interrupted in the middle of one, and the model it leaves is there for the next request.
+can be interrupted in the middle of one, and the model it leaves is there for the next request. A
+`/speak/stream` session whose socket closes is the same: before `ready` it leaves the queue, and after
+it the piece being spoken stops.
 
 Until December 2026 only a streamed answer already being sent noticed. The core listened for the
 request closing, which Node reports as soon as the body has been read, and the worker listened only

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildServer } from '../src/server.js';
+import type { RhapsodeConfig } from '../src/config.js';
 import { RhapsodeJsonLogger } from '../src/logging/rhapsode.logger.js';
 import { MAX_FRAME_BYTES, MAX_UNSPOKEN_CHARACTERS, SpeakStreamSession } from '../src/speak/speak.stream.session.js';
 import type { SpeakServices } from '../src/speak/speak.pipeline.js';
@@ -43,10 +44,10 @@ afterEach(async () => {
     socketDir = undefined;
 });
 
-async function listening(): Promise<string> {
+async function listening(engines: RhapsodeConfig['engines'] = {}): Promise<string> {
     socketDir = mkdtempSync(join(tmpdir(), 'rh-'));
     const builder = await buildServer(
-        { workers: { socketDir, startupTimeoutSeconds: 30 }, engines: { tone: { venv: join(REPO, 'python/.venv') } } },
+        { workers: { socketDir, startupTimeoutSeconds: 30 }, engines: { tone: { venv: join(REPO, 'python/.venv') }, ...engines } },
         new RhapsodeJsonLogger('error', () => {}),
     );
     running = builder;
@@ -163,6 +164,64 @@ describeWithSockets('GET /speak/stream', () => {
     }, 60_000);
 });
 
+describeWithSockets('a session that queues for a model another engine is using', () => {
+    const slow = {
+        displayName: 'Failing',
+        license: { code: 'MIT', weights: 'MIT', weightsCommercialUse: true },
+        command: join(REPO, 'python/.venv/bin/python'),
+        args: ['-m', 'engines.failing'],
+        cwd: REPO,
+        env: { PYTHONPATH: join(REPO, 'python/rhapsode-worker/tests'), RHAPSODE_TEST_MODE: 'slow' },
+    };
+    const residency = async () =>
+        (await running!.app.inject({ method: 'GET', url: '/residency' })).json() as { waiting: number; models: { engine: string; leases: number }[] };
+
+    /** The one slot taken by an engine that speaks for four seconds, and tone's process already up. */
+    async function occupied() {
+        const address = await listening({ failing: slow });
+        await running!.app.inject({ method: 'GET', url: '/engines/tone/capabilities' });
+        const speaking = running!.app.inject({
+            method: 'POST',
+            url: '/speak',
+            payload: { engine: 'failing', text: 'x', format: 'pcm', stream: false },
+        });
+        const spoken = speaking.then(response => response.statusCode);
+        await vi.waitFor(async () => expect((await residency()).models[0]).toMatchObject({ engine: 'failing', leases: 1 }), {
+            timeout: 30_000,
+            interval: 20,
+        });
+        return { address, spoken };
+    }
+    const queued = () => vi.waitFor(async () => expect((await residency()).waiting).toBe(1), { timeout: 30_000, interval: 20 });
+
+    it('gives up its place when the socket closes, and loads nothing', async () => {
+        const { address, spoken } = await occupied();
+        const socket = new WebSocket(`${address}/speak/stream`);
+        socket.addEventListener('open', () => socket.send(JSON.stringify({ type: 'start', engine: 'tone' })));
+        await queued();
+        socket.close();
+
+        // Out of the queue while the engine it was waiting for is still speaking.
+        await vi.waitFor(async () => expect(await residency()).toMatchObject({ waiting: 0, models: [{ engine: 'failing', leases: 1 }] }), {
+            timeout: 3_000,
+            interval: 20,
+        });
+        expect(await spoken).toBe(200);
+        expect((await residency()).models).toMatchObject([{ engine: 'failing', leases: 0 }]);
+    }, 60_000);
+
+    it('speaks through the new worker when its first one was stopped meanwhile', async () => {
+        const { address } = await occupied();
+        const conversation = converse(address, [{ type: 'start', engine: 'tone' }, { type: 'text', text: 'Hello there.' }, { type: 'end' }]);
+        await queued();
+        expect((await running!.app.inject({ method: 'POST', url: '/engines/tone/unload' })).statusCode).toBe(200);
+
+        const { events, code } = await conversation;
+        expect(framesOf(events).map(frame => frame.type)).toEqual(['ready', 'format', 'spoken', 'done']);
+        expect(code).toBe(1000);
+    }, 60_000);
+});
+
 /** Every promise the session has in flight run to where it waits on something outside it. */
 const settled = async () => {
     for (let turn = 0; turn < 5; turn++) await new Promise(fulfil => setImmediate(fulfil));
@@ -193,9 +252,10 @@ function harness(idleMs = 60_000, acquireMs = 0) {
             return new Promise(() => {});
         },
     };
+    const workers = { client: vi.fn(async () => client) };
     const services = {
         engines: { has: () => true, ids: () => ['tone'], entry: () => ({ defaultVariant: 'plain' }) },
-        workers: { client: async () => client },
+        workers,
         residency: {
             acquire: async () => {
                 if (acquireMs > 0) await new Promise(fulfil => setTimeout(fulfil, acquireMs));
@@ -209,7 +269,7 @@ function harness(idleMs = 60_000, acquireMs = 0) {
         socket.emit('message', Buffer.from(JSON.stringify(value)), false);
         await settled();
     };
-    return { socket, session, frame, release, signals };
+    return { socket, session, frame, release, signals, workers };
 }
 
 describe('SpeakStreamSession', () => {
@@ -328,5 +388,14 @@ describe('SpeakStreamSession', () => {
         await new Promise(fulfil => setTimeout(fulfil, 40));
         expect(release).toHaveBeenCalledOnce();
         expect(socket.sent).toEqual([]);
+    });
+
+    it('gives the model back when its worker cannot be reached after the lease', async () => {
+        const { socket, frame, release, workers } = harness();
+        const client = await workers.client();
+        workers.client.mockResolvedValueOnce(client).mockRejectedValueOnce(new Error('the worker is gone'));
+        await frame({ type: 'start', engine: 'tone' });
+        expect(socket.closedWith).toBe(1011);
+        expect(release).toHaveBeenCalledOnce();
     });
 });

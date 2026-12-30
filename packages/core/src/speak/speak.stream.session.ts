@@ -163,14 +163,26 @@ export class SpeakStreamSession {
         if (!keepAlive.success) throw new RhapsodeError('bad_request', `\`keepAliveSeconds\`: ${keepAlive.error.issues[0]!.message}`);
 
         const string = (value: unknown) => (typeof value === 'string' ? value : undefined);
-        const { engineId, client, variant, claims } = await resolve(this.services, frame.engine, string(frame.variant));
+        const { engineId, variant, claims } = await resolve(this.services, frame.engine, string(frame.variant));
         const params = frame.params as Record<string, number> | undefined;
         // An unknown dial now, rather than at the first full stop. The text is a placeholder.
         performable({ text: '-', delivery: string(frame.delivery), params }, claims, variant);
 
         const declared = (claims as { segmentation?: { segmentCharacters?: number } }).segmentation?.segmentCharacters;
         const limit = declared ?? claims.maxCharacters ?? DEFAULT_MAX_CHARACTERS;
-        const lease = await this.services.residency.acquire(engineId, variant, { keepAliveSeconds: keepAlive.data });
+        // The signal is the socket closing. Without it a client that left while it queued kept its place,
+        // and at its turn evicted a model somebody was using to load one for nobody.
+        const lease = await this.services.residency.acquire(engineId, variant, { keepAliveSeconds: keepAlive.data }, this.#abort.signal);
+        let client: WorkerClient;
+        try {
+            // Asked for now that the lease holds the worker up, as `deliver` does. The one `resolve` read
+            // capabilities from may have been stopped while this queued, and its closed connection
+            // answered `ready` and then failed the first sentence as `internal`.
+            client = await this.services.workers.client(engineId);
+        } catch (error) {
+            lease.release();
+            throw error;
+        }
         if (this.#closed) {
             lease.release();
             return;
