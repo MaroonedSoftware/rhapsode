@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { DateTime } from 'luxon';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { buildServer } from '../src/server.js';
 import { RhapsodeJsonLogger } from '../src/logging/rhapsode.logger.js';
@@ -351,6 +351,80 @@ describeWithSockets('failing after the headers have gone', () => {
 
         expect(response.statusCode).toBe(503);
         expect(response.json().error).toMatchObject({ code: 'oom', retryable: true });
+    }, 60_000);
+});
+
+describeWithSockets('a client that hangs up before the headers', () => {
+    /**
+     * Over a real socket, because the signal is the connection closing. The core used to listen for
+     * `close` on the request, which Node emits as soon as the body has been read: by the time a lease
+     * was held it had already fired, so nobody hanging up was ever noticed. Measured on Node 22 and 26.
+     */
+    const engine = (progress?: string) => ({
+        displayName: 'Failing',
+        license: MIT,
+        command: PYTHON,
+        args: ['-m', 'engines.failing'],
+        cwd: REPO,
+        env: { PYTHONPATH: WORKER_TESTS, RHAPSODE_TEST_MODE: 'slow', ...(progress === undefined ? {} : { RHAPSODE_TEST_PROGRESS: progress }) },
+    });
+
+    const residencyOf = async (builder: Awaited<ReturnType<typeof buildServer>>) =>
+        (await builder.app.inject({ method: 'GET', url: '/residency' })).json() as { waiting: number; models: { engine: string; leases: number }[] };
+
+    /** A `/speak` whose connection the test closes when it likes. */
+    function asking(address: string, payload: Record<string, unknown>) {
+        const outgoing = request(`${address}/speak`, { method: 'POST', headers: { 'content-type': 'application/json' } }, response =>
+            response.resume(),
+        );
+        outgoing.on('error', () => {});
+        outgoing.end(JSON.stringify(payload));
+        return outgoing;
+    }
+
+    it('stops a buffered synthesis, in the worker as well as the core', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'rh-progress-'));
+        const progress = join(directory, 'progress');
+        try {
+            const builder = await start(undefined, { engines: { failing: engine(progress) } });
+            const address = await builder.app.listen({ port: 0, host: '127.0.0.1' });
+            const outgoing = asking(address, { engine: 'failing', text: 'x', format: 'pcm', stream: false });
+            await vi.waitFor(() => expect(existsSync(progress)).toBe(true), { timeout: 30_000 });
+
+            outgoing.destroy();
+
+            await vi.waitFor(async () => expect((await residencyOf(builder)).models[0]).toMatchObject({ engine: 'failing', leases: 0 }), {
+                timeout: 10_000,
+            });
+            // The engine makes 200 chunks. It stops within one or two of the hangup, so the next
+            // synthesis, which waits for this one's thread, does not wait for a line nobody will hear.
+            const reached = readFileSync(progress, 'utf8');
+            await new Promise(fulfil => setTimeout(fulfil, 500));
+            expect(Number(readFileSync(progress, 'utf8')) - Number(reached)).toBeLessThan(5);
+            expect(Number(reached)).toBeLessThan(195);
+        } finally {
+            rmSync(directory, { recursive: true, force: true });
+        }
+    }, 60_000);
+
+    it('gives up its place in the queue for a slot', async () => {
+        const builder = await start(undefined, { engines: { failing: engine(), tone: { venv: join(REPO, 'python/.venv') } } });
+        const address = await builder.app.listen({ port: 0, host: '127.0.0.1' });
+        // Its process first, or starting it can outlast the four seconds the other engine speaks for.
+        await builder.app.inject({ method: 'GET', url: '/engines/tone/capabilities' });
+        const speaking = asking(address, { engine: 'failing', text: 'x', format: 'pcm', stream: false });
+        await vi.waitFor(async () => expect((await residencyOf(builder)).models[0]).toMatchObject({ leases: 1 }), { timeout: 30_000, interval: 20 });
+
+        const queued = asking(address, { engine: 'tone', text: 'x', stream: false });
+        await vi.waitFor(async () => expect((await residencyOf(builder)).waiting).toBe(1), { timeout: 30_000, interval: 20 });
+        queued.destroy();
+
+        // Gone from the queue while the engine it was waiting for is still speaking.
+        await vi.waitFor(async () => expect(await residencyOf(builder)).toMatchObject({ waiting: 0, models: [{ engine: 'failing', leases: 1 }] }), {
+            timeout: 3_000,
+            interval: 20,
+        });
+        speaking.destroy();
     }, 60_000);
 });
 

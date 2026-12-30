@@ -644,6 +644,20 @@ than `stream: true` does**, because every failure is still a pre-headers failure
 first-byte latency and pays for it in diagnosis. A caller rendering a file rather than feeding a
 player should ask for `stream: false` and will get a better error the day something breaks.
 
+### When the client goes away
+
+**A request whose client has hung up stops, whatever it was doing.** While it waits for a slot it
+leaves the queue, evicts nothing and loads nothing. Once it is being spoken, the core aborts its
+request to the worker, and the worker stops the engine at its next chunk. Both halves hold for
+`stream: false` as much as for `stream: true`: a buffered answer that nobody will read costs the same
+card as a streamed one. The one thing that is not stopped is a load already running, because no engine
+can be interrupted in the middle of one, and the model it leaves is there for the next request.
+
+Until December 2026 only a streamed answer already being sent noticed. The core listened for the
+request closing, which Node reports as soon as the body has been read, and the worker listened only
+while it streamed, so a client that gave up on a queued or a buffered request had it synthesised to
+the end with everybody else waiting behind it.
+
 ### Errors
 
 ```json

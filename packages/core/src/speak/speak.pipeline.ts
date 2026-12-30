@@ -15,10 +15,11 @@ import {
 
 import { RhapsodeError } from '../errors/rhapsode.error.js';
 import { EngineRegistry } from '../registry/engine.registry.js';
-import { ResidencyManager } from '../residency/residency.manager.js';
+import { ResidencyManager, type ResidencyLease } from '../residency/residency.manager.js';
 import { DURATION_HEADER, type SpokenResponse, type WorkerClient } from '../workers/worker.client.js';
 import { WorkerRegistry } from '../workers/worker.registry.js';
 import { audioFloor, ShortAudioError } from './audio.floor.js';
+import { clientGone } from './client.gone.js';
 
 export const DEFAULT_MAX_CHARACTERS = 4096;
 
@@ -80,6 +81,7 @@ export async function speakThrough(
     native: NativeSpeak,
     options: SpeakOptions = {},
 ): Promise<FastifyReply> {
+    const gone = clientGone(reply);
     const engines = request.container.get(EngineRegistry);
     // An unknown engine before empty text, so a request wrong in both ways hears the first thing to fix.
     if (!engines.has(native.engine)) throw RhapsodeError.unknownEngine(native.engine, engines.ids());
@@ -99,7 +101,7 @@ export async function speakThrough(
         });
     }
 
-    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger }, signal =>
+    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, () =>
         client.speak(
             {
                 text: ready.text,
@@ -112,7 +114,7 @@ export async function speakThrough(
                 seed: native.seed,
                 stream: native.stream,
             },
-            signal,
+            gone,
         ),
     );
 }
@@ -125,6 +127,7 @@ export async function speakThrough(
  * `deliver`'s, so they cannot come to disagree with `/speak`'s.
  */
 export async function dialogueThrough(request: FastifyRequest, reply: FastifyReply, native: NativeDialogue): Promise<FastifyReply> {
+    const gone = clientGone(reply);
     const { engineId, client, variant, claims, logger } = await resolve(servicesOf(request), native.engine, native.variant);
     const ready = performableDialogue({ turns: native.turns, params: native.params }, claims, variant, DEFAULT_MAX_CHARACTERS);
 
@@ -132,7 +135,7 @@ export async function dialogueThrough(request: FastifyRequest, reply: FastifyRep
         logger.debug('made the dialogue performable', { engine: engineId, variant, droppedCues: ready.dropped.cues });
     }
 
-    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger }, signal =>
+    return deliver(request, reply, { engineId, variant, stream: native.stream, keepAliveSeconds: native.keepAliveSeconds, logger, gone }, () =>
         client.dialogue(
             {
                 turns: ready.turns,
@@ -144,7 +147,7 @@ export async function dialogueThrough(request: FastifyRequest, reply: FastifyRep
                 seed: native.seed,
                 stream: native.stream,
             },
-            signal,
+            gone,
         ),
     );
 }
@@ -200,36 +203,32 @@ async function deliver(
         stream,
         keepAliveSeconds,
         logger,
-    }: { engineId: string; variant: string; stream: boolean; keepAliveSeconds?: number; logger: Logger },
-    ask: (signal: AbortSignal) => Promise<SpokenResponse>,
+        gone,
+    }: { engineId: string; variant: string; stream: boolean; keepAliveSeconds?: number; logger: Logger; gone: AbortSignal },
+    ask: () => Promise<SpokenResponse>,
 ): Promise<FastifyReply> {
     const residency = request.container.get(ResidencyManager);
-    const lease = await residency.acquire(engineId, variant, { keepAliveSeconds });
 
-    // One controller for both ways a synthesis should stop early: the client going away, and
-    // the server shutting down.
-    const clientGone = new AbortController();
-    let settled = false;
-    request.raw.on('close', () => {
-        if (!settled) clientGone.abort();
-    });
-
+    let lease: ResidencyLease | undefined;
     let upstream;
     try {
-        upstream = await ask(clientGone.signal);
-    } catch (error) {
-        settled = true;
-        lease.release();
-        throw error;
-    }
-
-    if (!stream) {
-        try {
-            return await sendBuffered(reply, upstream);
-        } finally {
-            settled = true;
+        // `gone` reaches both: out of the queue for a slot while waiting for one, and an aborted
+        // request to the worker, which is what stops the synthesis, once there is one.
+        lease = await residency.acquire(engineId, variant, { keepAliveSeconds }, gone);
+        upstream = await ask();
+        if (!stream) {
+            const answered = await sendBuffered(reply, upstream);
             lease.release();
+            return answered;
         }
+    } catch (error) {
+        lease?.release();
+        if (!gone.aborted) throw error;
+        // Nobody is there to be told, and it is not a failure: thrown, every client that changed its
+        // mind would be a 500 in the log.
+        logger.debug('the client went away before its answer', { engine: engineId, variant });
+        reply.hijack();
+        return reply;
     }
 
     // Only now. Everything above could still answer with a status.
@@ -262,7 +261,6 @@ async function deliver(
         if (!raw.destroyed) raw.destroy();
         logger.error('audio failed after the headers went out', { engine: engineId, variant, error });
     } finally {
-        settled = true;
         lease.release();
     }
 

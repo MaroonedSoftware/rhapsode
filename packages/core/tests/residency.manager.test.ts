@@ -271,6 +271,32 @@ describe('the residency manager', () => {
         (await next).release();
     });
 
+    it('stops waiting for a request that has been given up, and never loads for it', async () => {
+        const residency = build();
+
+        const speaking = await residency.acquire('tone', 'fast');
+        const caller = new AbortController();
+        const queued = expect(residency.acquire('piper', 'fast', {}, caller.signal)).rejects.toMatchObject({ code: 'model_unavailable' });
+        await settle();
+        expect(residency.waiting).toBe(1);
+
+        caller.abort();
+        await queued;
+        expect(residency.waiting).toBe(0);
+        expect(clock.armed).toBe(0);
+
+        speaking.release();
+        await settle();
+        // The model it was waiting to evict is still there for the next request that wants it.
+        expect(workers.calls).toEqual(['tone:load:fast']);
+    });
+
+    it('takes no lease for a request given up before it asked', async () => {
+        const residency = build();
+        await expect(residency.acquire('tone', 'fast', {}, AbortSignal.abort())).rejects.toMatchObject({ code: 'model_unavailable' });
+        expect(workers.calls).toEqual([]);
+    });
+
     it('counts a lease once however many times it is released', async () => {
         // A double release lets the next request evict a model that is still speaking, which is why
         // the flag on the lease is not optional.

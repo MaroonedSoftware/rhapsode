@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import threading
+import time
 import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
@@ -76,3 +78,48 @@ def test_the_next_synthesis_waits_for_the_abandoned_one(blocking: tuple[str, Pat
     abandon(base, {"text": "x", "stream": False})
     assert post(base, "/speak", {"text": "y", "stream": False}) == 200
     assert events(path) == ["load only", "speak begins", "speak ends", "speak begins", "speak ends"]
+
+
+@pytest.fixture
+def slow(tmp_path: Path) -> Iterator[tuple[str, Path]]:
+    """200 chunks, 20 ms apart, with the number it has reached in a file."""
+    progress = tmp_path / "progress"
+    process = spawn(
+        module="engines.failing",
+        engine="failing",
+        env={"RHAPSODE_TEST_MODE": "slow", "RHAPSODE_TEST_PROGRESS": str(progress)},
+    )
+    try:
+        yield url_for(await_handshake(process)), progress
+    finally:
+        stop(process)
+
+
+@pytest.mark.parametrize("path", ["/speak", "/voices/one/preview"])
+def test_a_buffered_synthesis_stops_when_the_client_goes(slow: tuple[str, Path], path: str) -> None:
+    # A streamed answer has Starlette's disconnect listener. A buffered one had nothing listening, so
+    # it ran to the end of a line nobody would hear and held the slot for all of it.
+    base, progress = slow
+    post(base, "/load", {})
+    with contextlib.suppress(OSError):
+        if path == "/speak":
+            post(base, path, {"text": "x", "stream": False}, timeout=0.5)
+        else:
+            urllib.request.urlopen(f"{base}{path}", timeout=0.5)
+    time.sleep(1)
+    reached = int(progress.read_text() or 0)
+    time.sleep(0.5)
+    assert int(progress.read_text() or 0) == reached
+    assert reached < 199
+
+
+def test_a_request_whose_client_left_the_queue_is_never_spoken(blocking: tuple[str, Path]) -> None:
+    base, path = blocking
+    post(base, "/load", {"variant": "only"})
+    first = threading.Thread(target=post, args=(base, "/speak", {"text": "x", "stream": False}))
+    first.start()
+    time.sleep(0.3)
+    abandon(base, {"text": "nobody is listening", "stream": False})
+    first.join()
+    post(base, "/unload", {})
+    assert events(path) == ["load only", "speak begins", "speak ends", "unload"]

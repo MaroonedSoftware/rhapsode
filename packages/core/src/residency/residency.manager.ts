@@ -95,13 +95,21 @@ export class ResidencyManager {
      *
      * The lock is released before the caller synthesises anything. It is the lease, not the lock,
      * that keeps the model alive for the duration.
+     *
+     * `signal` is the caller going away. A request that gave up is out of the queue at once, and one
+     * whose turn comes after its caller went evicts nothing and loads nothing. A load already running
+     * is left to finish: the worker cannot stop one halfway, and the model is there for whoever asks
+     * next.
      */
-    async acquire(engineId: string, variant: string, wanted: ResidencyRequest = {}): Promise<ResidencyLease> {
+    async acquire(engineId: string, variant: string, wanted: ResidencyRequest = {}, signal?: AbortSignal): Promise<ResidencyLease> {
         const deadline = this.clock.now().plus({ seconds: this.policy.evictionWaitSeconds });
 
         for (;;) {
             const seen = this.wakes;
-            const lease = await this.transition.run(() => this.tryAcquire(engineId, variant, wanted));
+            const lease = await this.transition.run(async () => {
+                if (signal?.aborted) throw new RhapsodeError('model_unavailable', `the request for "${engineId}" was given up before it got a slot`);
+                return this.tryAcquire(engineId, variant, wanted);
+            });
             if (lease !== undefined) return lease;
 
             // Every resident is leased, so there is nothing to evict yet. Wait for one to finish
@@ -112,7 +120,7 @@ export class ResidencyManager {
                     `waited ${this.policy.evictionWaitSeconds}s for a slot and ${this.blockedBy ?? 'another engine'} is still speaking`,
                 );
             }
-            await this.waitForRelease(deadline, seen);
+            await this.waitForRelease(deadline, seen, signal);
         }
     }
 
@@ -386,14 +394,14 @@ export class ResidencyManager {
     }
 
     /**
-     * Sleep until something changes or the deadline passes, whichever comes first.
+     * Sleep until something changes, the deadline passes or the caller goes, whichever comes first.
      *
      * `seen` is the wake count from before the caller looked. A release that landed between that look
      * and this call has already woken everybody it was going to, so waiting for the next one would be
      * waiting for a release that may never come.
      */
-    private async waitForRelease(deadline: DateTime, seen: number): Promise<void> {
-        if (this.wakes !== seen) return;
+    private async waitForRelease(deadline: DateTime, seen: number, signal?: AbortSignal): Promise<void> {
+        if (this.wakes !== seen || signal?.aborted) return;
         this.waiting += 1;
         let woken: (() => void) | undefined;
         let cancel: (() => void) | undefined;
@@ -403,11 +411,15 @@ export class ResidencyManager {
                 const seconds = Math.max(0.05, deadline.diff(this.clock.now()).as('seconds'));
                 cancel = this.clock.after(seconds, async () => fulfil());
                 this.waiters.add(woken);
+                signal?.addEventListener('abort', woken, { once: true });
             });
         } finally {
             // However it ended. A request that timed out used to leave its wake behind in the queue.
             cancel?.();
-            if (woken !== undefined) this.waiters.delete(woken);
+            if (woken !== undefined) {
+                this.waiters.delete(woken);
+                signal?.removeEventListener('abort', woken);
+            }
             this.waiting -= 1;
         }
     }
