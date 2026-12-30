@@ -45,6 +45,11 @@ http {
             # nginx connects from loopback, so without this every browser it forwarded would be a
             # local caller. The core believes the header from loopback only to trust less. § 10.
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            # The name the browser asked for, because the token below makes this proxy, not the
+            # browser, the caller the core sees. Without it a page on a name rebound to this port
+            # read the settings and every job with the token attached. Written over whatever the
+            # request carried, so a page cannot name another host. § 10.
+            proxy_set_header X-Forwarded-Host $http_host;
             # A browser behind a published port is never local, so the page reaches the install
             # routes on this token or not at all. Empty when there is none, which removes the
             # header. Whoever reaches this port reaches the install routes, which is why compose

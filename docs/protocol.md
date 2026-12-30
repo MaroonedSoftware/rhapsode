@@ -1413,9 +1413,26 @@ cross-site `POST /engines/tone/install` from `Origin: https://evil.example` was 
 `202` and installing. So a request carrying an `Origin` is refused unless that origin is this
 machine's own (`localhost`, `127.0.0.1`, `[::1]`, any port) or is listed in `management.origins`,
 and that holds with a valid token too. A browser attaches `Origin` to every cross-site request and
-every `POST`, and a page cannot forge it, which is also what defeats DNS rebinding: a rebound page's
-origin is still the attacker's hostname. Clients that are not browsers send no `Origin` and are
-judged on the rest.
+every `POST`, and a page cannot forge it, so a page whose name has been rebound to this machine cannot
+write either: its origin is still the attacker's hostname. Clients that are not browsers send no
+`Origin` and are judged on the rest.
+
+**A request counts as sent to the name it was sent to.** `Origin` does not stop DNS rebinding on its
+own, because a same-origin `GET` carries none. A page on `http://evil.example:8080` whose name is then
+pointed at `127.0.0.1` is same-origin with the core as far as the browser knows, so it could read
+`/settings`, every job and its events, and through the Docker image's page port it did so with the
+token that proxy attaches. The `Host` it sends is still `evil.example`. So a request is refused unless
+its `Host`, and its `X-Forwarded-Host` where a proxy sent one, is one of these, on any port:
+
+- `localhost`, or any IP address. Rebinding changes what a name resolves to, and an address is not a
+  name, so refusing addresses would refuse a page opened as `http://192.168.1.5:8081` and stop nothing.
+- The host of an origin in `management.origins`.
+
+A caller that presents the token itself, with no `X-Forwarded-Host`, may use any name: a page cannot
+know the token, so whoever holds it is not one, and a script with the token reaches the box by its LAN
+name without being listed. A token that arrives through a proxy may be the proxy's own, so there the
+name is checked. **A proxy that attaches the token must send `X-Forwarded-Host`, replacing whatever
+the request carried**, or the core cannot tell what the browser asked for; the image's does.
 
 **A proxy on this machine does not make its clients local.** The web app's dev server and nginx
 both connect from loopback, and without this rule a web app served to the LAN would hand the LAN

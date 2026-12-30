@@ -61,7 +61,8 @@ exception: the file's entry for an engine wins over the one an install recorded 
         // this as a root password for the box.
         "token": null,
         // Browser origins, besides this machine's own, whose pages may call the install routes.
-        // A page from anywhere else is refused, token or not.
+        // A page from anywhere else is refused, token or not. Their hosts are also the names, besides
+        // localhost and any IP address, that a caller without the token may address this box by.
         "origins": []
     },
 
@@ -531,6 +532,12 @@ token, by RFC 6750's alphabet, is not presented and the log says so, since nginx
 That makes the page's port the key to the install routes, which run pip, and it is why compose
 publishes both ports on `127.0.0.1` only. Publishing the page to your LAN gives everyone on it that
 key. The API port without the page is safe to widen: installs there still need the token.
+
+The page's port answers `/api`'s management routes only on names it knows, because a page on a name
+pointed at this machine could otherwise read them with the proxy's token: `localhost`, any IP address,
+and the hosts in `management.origins`. So `curl http://tower:8081/api/installs` is refused until
+`http://tower:8081` is listed, and works by address without it. Another proxy in front of this one
+must pass the browser's `Host` on, as Caddy does and nginx does with `proxy_set_header Host $http_host`.
 
 The wizard installs through the page's proxy, with no token on the host:
 

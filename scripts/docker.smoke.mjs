@@ -11,6 +11,7 @@
 // Ports 18080 and 18081 by default, so that it runs beside `pnpm dev`. KEEP=1 leaves it running.
 
 import { spawnSync } from 'node:child_process';
+import { get } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +97,12 @@ try {
 
     const direct = await fetch(`${api}/engines/tone/install`, { method: 'POST' });
     check(direct.status === 403, 'the published API port refuses an install without the token');
+
+    // Node's fetch will not send a Host of the caller's choosing, so a raw request.
+    const rebound = await new Promise((fulfil, fail) =>
+        get(`${page}/settings`, { headers: { host: 'evil.example' } }, response => fulfil(response.resume().statusCode)).on('error', fail),
+    );
+    check(rebound === 403, 'the page proxy does not lend its token to a page on a rebound name');
 
     const started = await fetch(`${page}/engines/tone/install`, { method: 'POST' });
     check(started.ok, 'the page proxy starts an install');
