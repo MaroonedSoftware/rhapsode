@@ -794,7 +794,16 @@ stop being true here.
 - **The residency lease is held for the whole session**, from `start` to the socket closing, so the
   model is not evicted between two sentences of one answer. A session that sends nothing for 60
   seconds while nothing is being spoken is closed as `bad_request`, because a client that vanished
-  without closing the socket would otherwise hold the lease for good.
+  without closing the socket would otherwise hold the lease for good. The wait between `start` and
+  `ready` does not count: queueing for the card and loading a model are the server's time, and a load
+  of over a minute used to end the session before it began.
+- **At most 100,000 characters may be waiting to be spoken**, and a text frame that takes a session past
+  that ends it as `bad_request`. Text arrives far faster than it can be said and the core holds all of
+  it, so without a number one socket could fill the core's memory. It is about an hour and a half of
+  speech, several times the longest answer a model writes. A caller with more, a book say, sends the
+  next part as `spoken` frames say the last is done. One frame is at most 1 MiB, which is that many
+  characters with every one of them escaped, and so are all the frames sent while `start` is still
+  waiting, together. A larger frame closes the socket with WebSocket's own code for it, 1009.
 - **Every error ends the session.** It arrives as `{ "type": "error", "error": { code, message,
   retryable } }`, the envelope of § 6, and the server closes the socket after it. Audio already sent
   stays sent; a client that needs all or nothing wants `/speak`. An unknown voice, for instance, is
