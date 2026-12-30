@@ -72,7 +72,12 @@ export function CatalogPage() {
     const managed = !(jobs.isError && apiErrorCode(jobs.error) === 'forbidden');
     const pending = (engine: string): InstallJob | undefined =>
         jobs.data?.find(job => job.engine === engine && (job.state === 'queued' || job.state === 'running'));
-    const shown = watching ?? jobs.data?.[0]?.id;
+    // A restarted core has forgotten every job, so the newest is remembered here: without it the panel
+    // that should say what became of an install went with the list the moment it was refetched.
+    const newest = jobs.data?.[0]?.id;
+    const [lastNewest, setLastNewest] = useState(newest);
+    if (newest !== undefined && newest !== lastNewest) setLastNewest(newest);
+    const shown = watching ?? newest ?? lastNewest;
 
     useEffect(() => {
         if (following === undefined || following !== shown || jobRegion.current === null) return;
@@ -287,7 +292,7 @@ export function CatalogPage() {
 
             <LoadedModels />
 
-            {managed && jobs.data !== undefined && jobs.data.length > 0 && shown !== undefined ? (
+            {managed && jobs.data !== undefined && shown !== undefined ? (
                 <Stack gap="sm">
                     <Title order={2} size="h3">
                         Jobs

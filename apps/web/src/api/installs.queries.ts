@@ -14,12 +14,15 @@ export function useInstallJobs() {
     return useQuery(installJobsOptions);
 }
 
-export function useInstallJob(id: string | undefined) {
-    return useQuery({
-        queryKey: queryKeys.installs.detail(id ?? ''),
-        queryFn: async () => unwrap<InstallJob>(await sdk.public.installJob(id!)),
-        enabled: id !== undefined,
+/** One job, shared by the panel that shows it and the feed that reads it again when its stream dies. */
+export const installJobOptions = (id: string) =>
+    queryOptions({
+        queryKey: queryKeys.installs.detail(id),
+        queryFn: async () => unwrap<InstallJob>(await sdk.public.installJob(id)),
     });
+
+export function useInstallJob(id: string | undefined) {
+    return useQuery({ ...installJobOptions(id ?? ''), enabled: id !== undefined });
 }
 
 /**

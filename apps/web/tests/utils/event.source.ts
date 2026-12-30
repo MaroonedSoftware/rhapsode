@@ -7,11 +7,16 @@ import type { FeedEvent } from '@maroonedsoftware/rhapsode-sdk';
  * way the core would: named `server.feed`, data a JSON feed event.
  */
 export class FakeEventSource {
+    static readonly CONNECTING = 0;
+    static readonly OPEN = 1;
+    static readonly CLOSED = 2;
+
     static opened: FakeEventSource[] = [];
 
     onopen: (() => void) | null = null;
     onerror: (() => void) | null = null;
     closed = false;
+    readyState: number = FakeEventSource.OPEN;
     private readonly listeners = new Map<string, ((message: MessageEvent<string>) => void)[]>();
     private nextId = 1;
 
@@ -25,6 +30,19 @@ export class FakeEventSource {
 
     close(): void {
         this.closed = true;
+        this.readyState = FakeEventSource.CLOSED;
+    }
+
+    /** An answer that was not a 200: a browser closes the source, reports it, and never reconnects. */
+    refuse(): void {
+        this.readyState = FakeEventSource.CLOSED;
+        this.onerror?.();
+    }
+
+    /** A dropped connection, which a browser reopens by itself. */
+    drop(): void {
+        this.readyState = FakeEventSource.CONNECTING;
+        this.onerror?.();
     }
 
     /** One feed event, as the core frames it. */

@@ -197,6 +197,36 @@ describe('installing from the page', () => {
         expect(screen.getByText('pip exited 1: No matching distribution found')).toBeInTheDocument();
     });
 
+    it('shows the outcome of a job whose stream closed before it ended', async () => {
+        jobs = [job({ step: 'venv' })];
+        render(<CatalogPage />);
+        await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+        const stream = FakeEventSource.latest();
+        act(() => stream.emit({ kind: 'progress', correlationId: 'j1', progress: { phase: 'venv', index: 1, total: 4, status: 'running' } }));
+
+        jobs = [job({ state: 'failed', step: 'packages', error: { code: 'internal', message: 'pip exited 1', retryable: false } })];
+        act(() => stream.refuse());
+
+        // The step the job stopped on, not the last one the stream lived to report.
+        expect(await screen.findByText('Failed at the packages step')).toBeInTheDocument();
+        expect(screen.getByText('pip exited 1')).toBeInTheDocument();
+    });
+
+    it('says so when a restarted core no longer knows the job, rather than sitting on its last step', async () => {
+        jobs = [job({ step: 'packages' })];
+        render(<CatalogPage />);
+        await waitFor(() => expect(FakeEventSource.opened).toHaveLength(1));
+
+        jobs = [];
+        api.installJob.mockResolvedValue({ status: 404, data: envelope('bad_request', 'no install job "j1"') });
+        act(() => FakeEventSource.latest().refuse());
+
+        expect(await screen.findByText('That job could not be read')).toBeInTheDocument();
+        // The list was read again and is empty, and the panel that explains it stays.
+        await waitFor(() => expect(screen.queryByText('Running')).not.toBeInTheDocument());
+        expect(screen.getByText('no install job "j1"')).toBeInTheDocument();
+    });
+
     it('warns about weights that may not be used commercially, and accepts their licence by name', async () => {
         const user = setupUser();
         api.catalog.mockResolvedValue([{ ...chatterbox, license: { code: 'MIT', weights: 'CC-BY-NC-4.0', weightsCommercialUse: false } }]);
