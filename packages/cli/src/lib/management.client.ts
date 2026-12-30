@@ -1,3 +1,5 @@
+import { setTimeout } from 'node:timers/promises';
+
 import {
     Capabilities,
     CatalogEntry,
@@ -42,6 +44,19 @@ export class ServerUnreachable extends Error {
     }
 }
 
+/**
+ * The server stopped answering while a job was being followed, so how the job ended is not known.
+ *
+ * Its own error because neither of the others is true of it: the job was accepted and may well be
+ * running, so "start the server and run this again" would ask for a second install of the first.
+ */
+export class JobLost extends Error {
+    constructor(message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'JobLost';
+    }
+}
+
 /** Loopback by address rather than `localhost`, which can resolve to an address the guard refuses. */
 export const serverBase = (port: number, override?: string): string => (override ?? `http://127.0.0.1:${port}`).replace(/\/+$/, '');
 
@@ -51,6 +66,27 @@ export const describeLicense = (license: License): string =>
 
 /** A job's last event: a `progress` whose status is no longer `running`. The client closes on it. */
 export const isFinal = (event: FeedEvent): boolean => event.kind === 'progress' && event.progress?.status !== 'running';
+
+/** A job that will not change again. */
+const isFinished = (job: InstallJob): boolean => job.state === 'succeeded' || job.state === 'failed';
+
+/** Worth asking again: nothing answered, or a proxy in front of the core said the core did not. */
+const isTransient = (error: unknown): boolean =>
+    error instanceof ServerUnreachable || (error instanceof ManagementError && [502, 503, 504].includes(error.status));
+
+/** How long to wait before reopening a dropped stream, and how many times running to find nobody there. */
+export interface ReconnectOptions {
+    delayMs: number;
+    attempts: number;
+}
+
+/** Half a minute, which outlasts a proxy reloading or a laptop changing networks. */
+const RECONNECT: ReconnectOptions = { delayMs: 1000, attempts: 30 };
+
+export interface FollowOptions {
+    /** The stream dropped and is about to be reopened. */
+    onDrop?: () => void;
+}
 
 export interface SseFrame {
     id?: number;
@@ -96,6 +132,7 @@ export class ManagementClient {
     constructor(
         readonly base: string,
         private readonly token?: string,
+        private readonly reconnect: ReconnectOptions = RECONNECT,
     ) {}
 
     async catalog(): Promise<CatalogEntry[]> {
@@ -184,37 +221,104 @@ export class ManagementClient {
         return Settings.parse(await this.json('PATCH', '/settings', patch));
     }
 
-    /** Stream a job's events to `onEvent` until its last one, then hang up and return the job. */
-    async follow(id: string, onEvent: (event: FeedEvent) => void): Promise<InstallJob> {
+    /**
+     * Stream a job's events to `onEvent` until the job ends, and return it as it ended.
+     *
+     * The job belongs to the server and outlives the connection, so a stream that breaks says nothing
+     * about it: an install behind a proxy that reloaded used to be reported as failed while it went on
+     * to succeed. A dropped stream is reopened from the last event seen, and the job itself is read
+     * each time, because that is what says how it ended when its last event was missed. § 10.
+     */
+    async follow(id: string, onEvent: (event: FeedEvent) => void, { onDrop }: FollowOptions = {}): Promise<InstallJob> {
+        const seen: { lastEventId?: number } = {};
+        let ended = false;
+        let connected = false;
+        let failures = 0;
+        for (;;) {
+            try {
+                // Not reopened once the last event has arrived: nothing would follow it, and the core
+                // holds a finished job's stream open.
+                if (!ended) {
+                    ended = await this.stream(id, seen, onEvent, () => {
+                        connected = true;
+                        failures = 0;
+                    });
+                }
+                const job = await this.job(id);
+                if (ended || isFinished(job)) return job;
+                failures = 0;
+            } catch (error) {
+                // Jobs live in memory, and one running at shutdown is stopped. § 10.
+                if (connected && error instanceof ManagementError && error.status === 404) {
+                    throw new JobLost(
+                        'the server restarted and no longer knows this job. If it was still running it was stopped, so run this again',
+                        {
+                            cause: error,
+                        },
+                    );
+                }
+                if (!isTransient(error)) throw error;
+                failures += 1;
+                if (failures >= this.reconnect.attempts) {
+                    throw new JobLost(
+                        `lost touch with ${this.base} while following job ${id}. It may still be running there: GET ${this.base}/installs/${id} says how it ended`,
+                        { cause: error },
+                    );
+                }
+            }
+            if (!ended) onDrop?.();
+            await setTimeout(this.reconnect.delayMs);
+        }
+    }
+
+    /** One connection to a job's events. Whether the job's last one arrived before it closed. */
+    private async stream(id: string, seen: { lastEventId?: number }, onEvent: (event: FeedEvent) => void, onOpen: () => void): Promise<boolean> {
         const controller = new AbortController();
-        const response = await this.send('GET', `/installs/${encodeURIComponent(id)}/events`, undefined, controller.signal);
+        const response = await this.send('GET', `/installs/${encodeURIComponent(id)}/events`, {
+            signal: controller.signal,
+            ...(seen.lastEventId === undefined ? {} : { headers: { 'last-event-id': String(seen.lastEventId) } }),
+        });
         if (response.body === null) throw new ManagementError('the events stream had no body', undefined, response.status);
+        onOpen();
 
         const frames = new SseFrames();
         const decoder = new TextDecoder();
+        const reader = response.body.getReader();
         try {
-            for await (const chunk of response.body) {
-                for (const frame of frames.push(decoder.decode(chunk, { stream: true }))) {
+            for (;;) {
+                // Only the read is a network failure. One thrown by `onEvent` or by a frame that does
+                // not parse is a bug, and asking again would repeat it.
+                const { done, value } = await reader.read().catch((error: unknown) => {
+                    throw new ServerUnreachable(this.base, { cause: error });
+                });
+                if (done) return false;
+                for (const frame of frames.push(decoder.decode(value, { stream: true }))) {
+                    // The resume point fell out of the replay buffer, and the last event may have gone
+                    // with it, so waiting for one here could wait for ever. § 10.
+                    if (frame.event === 'resync' && isFinished(await this.job(id))) return true;
                     if (frame.event !== 'server.feed' || frame.data === undefined) continue;
                     const event = FeedEvent.parse(JSON.parse(frame.data));
+                    seen.lastEventId = event.id;
                     onEvent(event);
-                    if (isFinal(event)) return await this.job(id);
+                    if (isFinal(event)) return true;
                 }
             }
         } finally {
             controller.abort();
         }
-        // The server closed first, which it only does on shutdown. The job says how far it got.
-        return this.job(id);
     }
 
     private async json(method: string, path: string, body?: unknown): Promise<unknown> {
-        const response = await this.send(method, path, body);
+        const response = await this.send(method, path, { body });
         return response.json();
     }
 
-    private async send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
-        const headers: Record<string, string> = {};
+    private async send(
+        method: string,
+        path: string,
+        { body, signal, headers: extra }: { body?: unknown; signal?: AbortSignal; headers?: Record<string, string> } = {},
+    ): Promise<Response> {
+        const headers: Record<string, string> = { ...extra };
         if (body !== undefined) headers['content-type'] = 'application/json';
         if (this.token !== undefined && this.token !== '') headers.authorization = `Bearer ${this.token}`;
 
