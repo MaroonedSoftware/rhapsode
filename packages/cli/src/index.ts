@@ -16,6 +16,7 @@ import psCommand from './commands/ps.command.js';
 import reinstallCommand from './commands/reinstall.command.js';
 import settingsCommand from './commands/settings.command.js';
 import setupCommand from './commands/setup.command.js';
+import uninstallCommand from './commands/uninstall.command.js';
 import unloadCommand from './commands/unload.command.js';
 import updateCommand from './commands/update.command.js';
 import warmCommand from './commands/warm.command.js';
@@ -23,12 +24,13 @@ import warmCommand from './commands/warm.command.js';
 const app = await createCliApp({
     name: 'wizard',
     description:
-        'rhapsode developer CLI: first-run setup, a doctor for this checkout, engine installs and reinstalls, updates, settings, and what is on the card',
+        'rhapsode developer CLI: first-run setup, a doctor for this checkout, engine installs, reinstalls and uninstalls, updates, settings, and what is on the card',
     version: '0.0.0',
     commands: [
         { path: ['setup'], module: setupCommand },
         { path: ['install'], module: installCommand as CommandModule },
         { path: ['reinstall'], module: reinstallCommand as CommandModule },
+        { path: ['uninstall'], module: uninstallCommand as CommandModule },
         { path: ['warm'], module: warmCommand as CommandModule },
         { path: ['update'], module: updateCommand as CommandModule },
         { path: ['ps'], module: psCommand as CommandModule },

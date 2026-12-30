@@ -132,6 +132,10 @@ An engine's weights normally arrive on its first load, which for Chatterbox's `t
 `/speak` that waits about 75 seconds on a 3.8 GB download, and for Kokoro's `fp16` 205 MB. `POST /engines/{id}/pull` (or the wizard's
 offer to pull) downloads them ahead of time, without loading anything.
 
+`pnpm wizard uninstall kokoro`, or **Uninstall** on the web page, removes an engine the server
+installed. The wizard asks first, and a script has to pass `--yes`. An engine with a job running is
+refused until the job ends.
+
 Uninstalling removes the virtualenv and leaves downloaded weights where the engine put them.
 Chatterbox's are in `~/.cache/huggingface`, 9.7 GB for all three variants. Kokoro's are in
 `~/.cache/rhapsode/kokoro`, or wherever `RHAPSODE_KOKORO_WEIGHTS` points. Orpheus's are in

@@ -170,6 +170,12 @@ export class ManagementClient {
         return InstallJob.parse(await this.json('POST', `/engines/${encodeURIComponent(engine)}/reinstall${query}`));
     }
 
+    /** Stop an engine's worker and delete its virtualenv. Only one this server installed. § 10. */
+    async uninstall(engine: string): Promise<void> {
+        // A 204, so there is no body to read.
+        await this.send('DELETE', `/engines/${encodeURIComponent(engine)}`);
+    }
+
     /** A reinstall for every outdated engine this server installed, and what it skipped. § 10. */
     async reinstallOutdated(): Promise<ReinstallOutdated> {
         return ReinstallOutdated.parse(await this.json('POST', '/installs/outdated'));

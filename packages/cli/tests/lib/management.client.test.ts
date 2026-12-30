@@ -237,6 +237,17 @@ describe('ManagementClient against a real core', () => {
         expect((await client.follow(job.id, () => {})).state).toBe('succeeded');
     });
 
+    it('uninstalls an engine, and passes on why one cannot be', async () => {
+        const client = new ManagementClient(await start());
+        expect(await client.uninstall('tone').catch((error: unknown) => error)).toMatchObject({ code: 'unknown_engine', status: 404 });
+
+        const install = await client.install('tone', 'MIT');
+        await client.follow(install.id, () => {});
+        await client.uninstall('tone');
+
+        expect((await client.catalog()).find(entry => entry.id === 'tone')?.installed).toBe('no');
+    });
+
     it('asks for the latest release now, and gets the answer rather than pending', async () => {
         const client = new ManagementClient(await start());
 
