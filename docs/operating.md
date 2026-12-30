@@ -622,6 +622,19 @@ no copy and no list of its own. Back that directory up if the voices matter; del
 deletes the voice. Cloning and deleting answer this machine only, like installing, and a clip is
 limited to 25 MB. `docs/protocol.md` § 7 has the rules.
 
+The web page's Try panel makes, blends and deletes voices, and so does the wizard:
+
+```bash
+pnpm wizard voices list chatterbox
+pnpm wizard voices clone chatterbox narrator_03 clip.wav --label "Narrator 03"
+pnpm wizard voices blend kokoro host "af_bella(2)+af_sky(1)"
+pnpm wizard voices delete chatterbox narrator_03
+```
+
+An engine that clones by continuing from the clip, such as Dia, also needs `--transcript` with the
+words spoken in it. Cloning or blending to an id that exists replaces that voice without asking.
+Deleting asks first, and a script has to pass `--yes`.
+
 Kokoro keeps a created voice as `<id>.npz` in the same store, the style vector itself, whether it
 came from a blend or an upload. A blend is resolved when it is made, so deleting a voice it was mixed
 from leaves it as it was. To bring a Kokoro-FastAPI voice across, one it ships that Kokoro's own file

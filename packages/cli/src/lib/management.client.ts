@@ -10,6 +10,7 @@ import {
     ResidencyDetail,
     Settings,
     UpdateStatus,
+    Voice,
     type SettingsPatch,
     type License,
 } from '@rhapsode/contract';
@@ -102,6 +103,9 @@ export interface FollowOptions {
     /** The stream dropped and is about to be reopened. */
     onDrop?: () => void;
 }
+
+/** A voice to make: from a file, or mixed from voices the engine has, and never both. § 7. */
+export type NewVoice = { id: string; label?: string } & ({ reference: File; transcript?: string } | { blend: string });
 
 export interface SseFrame {
     id?: number;
@@ -215,6 +219,29 @@ export class ManagementClient {
      */
     async capabilities(engine: string): Promise<Capabilities> {
         return Capabilities.parse(await this.json('GET', `/engines/${encodeURIComponent(engine)}/capabilities`));
+    }
+
+    /** An engine's voices, built in and made. Starts the worker, like `capabilities`. § 7. */
+    async voices(engine: string): Promise<Voice[]> {
+        return Voice.array().parse(await this.json('GET', `/engines/${encodeURIComponent(engine)}/voices`));
+    }
+
+    /** Make a voice, as the multipart form the web page sends. An id that exists is replaced. § 7. */
+    async createVoice(engine: string, voice: NewVoice): Promise<Voice> {
+        const form = new FormData();
+        form.set('id', voice.id);
+        if (voice.label !== undefined) form.set('label', voice.label);
+        if ('blend' in voice) {
+            form.set('blend', voice.blend);
+        } else {
+            if (voice.transcript !== undefined) form.set('transcript', voice.transcript);
+            form.set('reference', voice.reference, voice.reference.name);
+        }
+        return Voice.parse(await this.json('POST', `/engines/${encodeURIComponent(engine)}/voices`, form));
+    }
+
+    async deleteVoice(engine: string, voice: string): Promise<void> {
+        await this.send('DELETE', `/engines/${encodeURIComponent(engine)}/voices/${encodeURIComponent(voice)}`);
     }
 
     async job(id: string): Promise<InstallJob> {
@@ -340,7 +367,9 @@ export class ManagementClient {
         { body, signal, headers: extra }: { body?: unknown; signal?: AbortSignal; headers?: Record<string, string> } = {},
     ): Promise<Response> {
         const headers: Record<string, string> = { ...extra };
-        if (body !== undefined) headers['content-type'] = 'application/json';
+        // A form's type carries the boundary only `fetch` knows, so it is left to say it.
+        const form = body instanceof FormData;
+        if (body !== undefined && !form) headers['content-type'] = 'application/json';
         if (this.token !== undefined && this.token !== '') headers.authorization = `Bearer ${this.token}`;
 
         let response: Response;
@@ -348,7 +377,7 @@ export class ManagementClient {
             response = await fetch(`${this.base}${path}`, {
                 method,
                 headers,
-                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                ...(body === undefined ? {} : { body: form ? body : JSON.stringify(body) }),
                 ...(signal === undefined ? {} : { signal }),
             });
         } catch (error) {

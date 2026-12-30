@@ -19,12 +19,13 @@ import setupCommand from './commands/setup.command.js';
 import uninstallCommand from './commands/uninstall.command.js';
 import unloadCommand from './commands/unload.command.js';
 import updateCommand from './commands/update.command.js';
+import { voicesBlend, voicesClone, voicesDelete, voicesList } from './commands/voices.command.js';
 import warmCommand from './commands/warm.command.js';
 
 const app = await createCliApp({
     name: 'wizard',
     description:
-        'rhapsode developer CLI: first-run setup, a doctor for this checkout, engine installs, reinstalls and uninstalls, updates, settings, and what is on the card',
+        'rhapsode developer CLI: first-run setup, a doctor for this checkout, engine installs, reinstalls and uninstalls, updates, voices, settings, and what is on the card',
     version: '0.0.0',
     commands: [
         { path: ['setup'], module: setupCommand },
@@ -35,6 +36,10 @@ const app = await createCliApp({
         { path: ['update'], module: updateCommand as CommandModule },
         { path: ['ps'], module: psCommand as CommandModule },
         { path: ['unload'], module: unloadCommand as CommandModule },
+        { path: ['voices', 'list'], module: voicesList as CommandModule },
+        { path: ['voices', 'clone'], module: voicesClone as CommandModule },
+        { path: ['voices', 'blend'], module: voicesBlend as CommandModule },
+        { path: ['voices', 'delete'], module: voicesDelete as CommandModule },
         { path: ['settings'], module: settingsCommand as CommandModule },
     ],
     // In the order a fresh checkout has to satisfy them, so the first red line is the one to fix.
