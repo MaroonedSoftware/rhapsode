@@ -5,8 +5,8 @@ name: image
 # minutes there against 2.5 for amd64: 310s for the apt-get layer alone that amd64 does in 58s.
 #
 # Published to Docker Hub as `maroonedsoftware/rhapsode`, with the `DOCKERHUB_USERNAME` and
-# `DOCKERHUB_TOKEN` repository secrets, which a release passes down with `secrets: inherit`. A build
-# that does not push, as on main, never logs in and needs neither.
+# `DOCKERHUB_TOKEN` repository secrets, which a release passes down by name. A build that does not
+# push, as on main, never logs in and needs neither, so neither is required.
 #
 # And mirrored to `ghcr.io/maroonedsoftware/rhapsode`, where every release up to 0.1.23 went. A
 # compose.yaml is downloaded once and never refreshed, so every install made before the move names
@@ -24,6 +24,11 @@ on:
                 description: Push the image and tag it. Without it this only builds, and fills the cache.
                 type: boolean
                 required: true
+        secrets:
+            DOCKERHUB_USERNAME:
+                required: false
+            DOCKERHUB_TOKEN:
+                required: false
 
 env:
     IMAGE: docker.io/maroonedsoftware/rhapsode

@@ -6,6 +6,7 @@
 //   node scripts/release.mjs notes 0.1.0     print that version's CHANGELOG section
 //   node scripts/release.mjs list npm|python  the published package directories, in publishing order
 //   node scripts/release.mjs current         the version every versioned package is at now
+//   node scripts/release.mjs commit          the commit on this branch that set that version, which is what to tag
 //   node scripts/release.mjs pending         how many changesets are waiting for a release
 //   node scripts/release.mjs next [x.y.z]    the version to propose: that one if it is newer, or the next patch
 //
@@ -93,26 +94,26 @@ function current() {
     ];
 }
 
-function setVersions(version) {
-    for (const dir of VERSIONED) {
-        const path = `${dir}/package.json`;
-        // Replaced in place rather than re-serialised, so the file's own layout survives.
-        write(path, read(path).replace(/^(\s*"version":\s*)"[^"]*"/m, `$1"${version}"`));
-    }
-    for (const dir of PYTHON) {
-        const path = `${dir}/pyproject.toml`;
-        write(path, read(path).replace(PYPROJECT_VERSION, `version = "${version}"`).replace(INTERNAL_PIN, `"$1==${version}"`));
-    }
-    for (const [path, pattern] of OPENAPI_VERSION) {
+/**
+ * Every file that carries the version, with its text at `version`. Fails without writing if any of
+ * them is not laid out as expected. The manifests used to be written before the later patterns were
+ * tried, so one that no longer matched left a tree half at the new version, which `version` then
+ * refused to touch again because something was already there.
+ */
+function versionEdits(version) {
+    const edits = [];
+    const replace = (path, pattern, replacement, what) => {
         const text = read(path);
-        if (!pattern.test(text)) fail(`${path} has no info.version where release.mjs expects one`);
-        write(path, text.replace(pattern, `$1${version}$2`));
-    }
-    for (const [path, pattern] of MINOR_LINE) {
-        const text = read(path);
-        if (!pattern.test(text)) fail(`${path} has no minor line where release.mjs expects one`);
-        write(path, text.replace(pattern, `$1${minorOf(version)}$3`));
-    }
+        if (!pattern.test(text)) fail(`${path} has no ${what} where release.mjs expects one; nothing was changed`);
+        edits.push([path, text.replace(pattern, replacement)]);
+    };
+    // Replaced in place rather than re-serialised, so the file's own layout survives.
+    for (const dir of VERSIONED) replace(`${dir}/package.json`, /^(\s*"version":\s*)"[^"]*"/m, `$1"${version}"`, 'version');
+    for (const dir of PYTHON) replace(`${dir}/pyproject.toml`, PYPROJECT_VERSION, `version = "${version}"`, 'version');
+    for (const [path, pattern] of OPENAPI_VERSION) replace(path, pattern, `$1${version}$2`, 'info.version');
+    for (const [path, pattern] of MINOR_LINE) replace(path, pattern, `$1${minorOf(version)}$3`, 'minor line');
+    // Not every Python package pins another, so a pin is moved where there is one and never required.
+    return edits.map(([path, text]) => [path, path.endsWith('pyproject.toml') ? text.replace(INTERNAL_PIN, `"$1==${version}"`) : text]);
 }
 
 /**
@@ -179,10 +180,13 @@ function commandVersion(version) {
     const entries = changesets();
     if (entries.length === 0) fail('there are no changesets, so there is nothing to release');
 
-    const stale = [...new Set(current().map(entry => entry.version))];
-    if (stale.includes(version)) fail(`something is already at ${version}; a release moves every package to a new number`);
+    // Older as well as equal. A registry keeps the number it has, and `latest` on the image follows the
+    // tag pushed last, so releasing 0.1.9 after 0.1.30 would move every install on it backwards.
+    const ahead = current().filter(entry => !SEMVER.test(entry.version ?? '') || !newer(version, entry.version));
+    if (ahead.length > 0)
+        fail(`${version} is not newer than what is here:\n${ahead.map(entry => `  ${entry.where} is ${entry.version}`).join('\n')}`);
 
-    setVersions(version);
+    for (const [path, text] of versionEdits(version)) write(path, text);
 
     const heading = '# Changelog\n\nEvery package releases at one version. protocol.md § 9.\n';
     const previous = existsSync(CHANGELOG) ? readFileSync(CHANGELOG, 'utf8').replace(heading, '').trim() : '';
@@ -200,6 +204,24 @@ function commandCurrent() {
     const versions = [...new Set(current().map(entry => entry.version))];
     if (versions.length !== 1) fail(`the versioned packages disagree: ${versions.join(', ')}`);
     console.log(versions[0]);
+}
+
+/**
+ * The commit that brought the branch to the version it is at. First parents only, so a merged release
+ * pull request gives the merge, which is on main and holds everything that merged before it, and not
+ * the commit on `release/next`. Any file release.mjs writes the version to would do; the core's is the
+ * one the release-pr job already reads the proposed version from.
+ */
+function commandCommit() {
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    const path = 'packages/core/package.json';
+    const { version } = JSON.parse(git('show', `HEAD:${path}`));
+    let set;
+    for (const commit of git('rev-list', '--first-parent', 'HEAD', '--', path).split('\n')) {
+        if (JSON.parse(git('show', `${commit}:${path}`)).version !== version) break;
+        set = commit;
+    }
+    console.log(set);
 }
 
 /** Numeric, part by part, so that 0.1.10 comes after 0.1.9. */
@@ -263,7 +285,8 @@ if (command === 'version') commandVersion(argument);
 else if (command === 'check') commandCheck(argument);
 else if (command === 'notes') commandNotes(argument?.replace(/^v/, ''));
 else if (command === 'current') commandCurrent();
+else if (command === 'commit') commandCommit();
 else if (command === 'pending') console.log(changesets().length);
 else if (command === 'next') commandNext(argument);
 else if (command === 'list' && (argument === 'npm' || argument === 'python')) console.log((argument === 'npm' ? NPM : PYPI).join('\n'));
-else fail('usage: release.mjs version <x.y.z> | check <vX.Y.Z> | notes <x.y.z> | list npm|python | current | pending | next [x.y.z]');
+else fail('usage: release.mjs version <x.y.z> | check <vX.Y.Z> | notes <x.y.z> | list npm|python | current | commit | pending | next [x.y.z]');

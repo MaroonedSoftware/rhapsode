@@ -60,7 +60,7 @@ const [major, minor, patch] = npmVersion.split('.').map(Number);
 if (major < 11 || (major === 11 && (minor < 5 || (minor === 5 && patch < 1))))
     fail(`npm ${npmVersion} is too old: 'npm trust' needs 11.5.1 or later. Upgrade with: npm install -g npm@latest`);
 
-// The same list the `npm` job publishes, so a package cannot be trusted here and never published there.
+// The same list the `pack` job packs for `npm` to publish, so a package cannot be trusted here and never published there.
 const packages = capture('node', ['scripts/release.mjs', 'list', 'npm'])?.split('\n') ?? fail('release.mjs list npm failed');
 
 // A scope nobody has claimed as a user or organisation fails the publish with `404 Scope not found`,

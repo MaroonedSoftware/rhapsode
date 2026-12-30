@@ -3,16 +3,18 @@
 # One image, `server`, and the whole install: the core, and the page behind nginx in the same
 # container. docs/operating.md § Docker says why each choice here is made.
 
-ARG NODE_VERSION=22
 ARG PNPM_VERSION=11.23.0
-ARG UV_VERSION=latest
 
-FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+# Every base is a version and a digest. A tag can be moved to new code, and these were `latest` and
+# `22`, so two builds of one release tag could hold a different uv and a different Node. The digest is
+# the multi-platform index's, so amd64 and arm64 both resolve from it. Written out in each FROM rather
+# than in an ARG, because .github/dependabot.yml keeps them current and reads the FROM line.
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Every package the lockfile names, downloaded before any source is copied, so the layer is reused
 # until the lockfile changes. It was `COPY . .` then install, which re-downloaded everything on any
 # edit: CI exports layers to its cache but not cache mounts, so the store never survived a run.
-FROM node:${NODE_VERSION}-bookworm AS deps
+FROM node:22.24.0-bookworm@sha256:9e8b1147e80ab337b0f2f41bfac690fea276ca07260da6131096cee403152d63 AS deps
 ARG PNPM_VERSION
 RUN npm install --global pnpm@${PNPM_VERSION}
 WORKDIR /src
@@ -38,7 +40,7 @@ RUN pnpm exec turbo run build --filter=./apps/web...
 
 # Debian rather than Alpine: cbor-extract, under ServerKit's authentication package, has no musl
 # prebuild, and would need a compiler in the image to build one.
-FROM node:${NODE_VERSION}-bookworm-slim AS server
+FROM node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS server
 
 # ffmpeg for mp3, opus and flac, which docs/operating.md § Formats says the SDK cannot frame itself.
 # Debian's build has all three encoders. tini because node as PID 1 reaps nothing, and pip and the

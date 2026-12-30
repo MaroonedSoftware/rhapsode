@@ -39,15 +39,12 @@ jobs:
     # The job that was here is in git history: it built each directory with `python -m build`,
     # checked it with `twine check --strict`, and uploaded the SDK first by trusted publishing from
     # the `pypi` environment, because every engine pins the SDK exactly and cannot install before it.
-    npm:
+    pack:
+        # Everything that runs other people's code to make the tarballs, in a job that cannot publish.
+        # This was part of `npm`, where every dependency's build and install script, the site's and
+        # the web page's included, ran beside an identity npm accepts a release from.
         needs: [build]
         runs-on: ubuntu-latest
-        environment: npm
-        permissions:
-            contents: read
-            # Trusted publishing: npm accepts this workflow's identity in place of a token, and
-            # records provenance from the same one.
-            id-token: write
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -59,18 +56,69 @@ jobs:
               with:
                   node-version: 22
                   cache: pnpm
-                  registry-url: https://registry.npmjs.org
-
-            # Trusted publishing needs npm 11.5.1 or later, and Node 22 ships npm 10. With an older
-            # npm the OIDC token is never exchanged and the publish fails as unauthenticated.
-            - run: npm install --global npm@^11.5.1
 
             - run: pnpm install --frozen-lockfile
             - run: pnpm run build
 
             # Packed by pnpm, because only pnpm rewrites `workspace:*` into the version being
-            # released, and published by npm, because npm is what attaches provenance. In the order
-            # `release.mjs list` gives, which is dependencies before dependents.
+            # released. `order` lists the tarballs as `release.mjs list` gives them, which is
+            # dependencies before dependents, because a directory of files would lose it.
+            - name: Pack
+              run: |
+                  set -o pipefail
+                  out="$RUNNER_TEMP/npm"
+                  mkdir -p "$out"
+                  for dir in $(node scripts/release.mjs list npm); do
+                      tarball=$(cd "$dir" && pnpm pack --pack-destination "$out" | tail -n 1)
+                      basename "$tarball" >> "$out/order"
+                  done
+
+            # Kept as long as GitHub allows a run to be re-run, 30 days. Re-running only the failed
+            # `npm` job does not pack again, and a package's first release waits on
+            # `npm.bootstrap.mjs`, run by hand whenever that is. `overwrite` so that re-running
+            # everything replaces the artifact instead of failing on its name.
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: npm-tarballs
+                  path: ${{ runner.temp }}/npm/
+                  if-no-files-found: error
+                  overwrite: true
+                  retention-days: 30
+
+    npm:
+        # The one job npm accepts a publish from, so it runs as little as it can: no checkout, nothing
+        # from the workspace or its lockfile, only npm on tarballs that are already built. npm's
+        # trusted publisher names this workflow file and the `npm` environment (npm.bootstrap.mjs), so
+        # both have to stay as they are.
+        needs: [pack]
+        runs-on: ubuntu-latest
+        environment: npm
+        permissions:
+            contents: read
+            # Trusted publishing: npm accepts this workflow's identity in place of a token, and
+            # records provenance from the same one.
+            id-token: write
+        steps:
+            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version: 22
+                  registry-url: https://registry.npmjs.org
+                  package-manager-cache: false
+
+            # Trusted publishing needs npm 11.5.1 or later, and Node 22 ships npm 10. With an older
+            # npm the OIDC token is never exchanged and the publish fails as unauthenticated. One
+            # exact version, because a range would run whatever npm released that day with the right
+            # to publish. npm bundles its own dependencies, so this pins those too. Nothing moves it
+            # but a person: Dependabot does not read versions out of a `run`.
+            - run: npm install --global npm@11.21.3
+
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: npm-tarballs
+                  path: ${{ runner.temp }}/npm
+
+            # Published by npm, because npm is what attaches provenance. The name and version are read
+            # from the tarball, which is what npm goes by, and the version has to be the tag's.
             #
             # A version already on the registry is skipped rather than failed, so a run that died
             # halfway is finished by re-running it, not by cutting a new version.
@@ -79,18 +127,21 @@ jobs:
             # the rest, come from `node scripts/npm.bootstrap.mjs`, run once by hand.
             - name: Publish
               run: |
-                  version="${GITHUB_REF_NAME#v}"
-                  out="$RUNNER_TEMP/npm"
-                  mkdir -p "$out"
-                  for dir in $(node scripts/release.mjs list npm); do
-                      name=$(node -p "require('./$dir/package.json').name")
-                      if npm view "$name@$version" version >/dev/null 2>&1; then
+                  cd "$RUNNER_TEMP/npm"
+                  while IFS= read -r tarball; do
+                      manifest=$(tar -xzOf "$tarball" package/package.json)
+                      name=$(jq -r .name <<< "$manifest")
+                      version=$(jq -r .version <<< "$manifest")
+                      if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
+                          echo "$tarball is $name@$version, not $GITHUB_REF_NAME"
+                          exit 1
+                      fi
+                      if npm view "$name@$version" version < /dev/null > /dev/null 2>&1; then
                           echo "$name@$version is already published"
                           continue
                       fi
-                      tarball=$(cd "$dir" && pnpm pack --pack-destination "$out" | tail -n 1)
-                      npm publish "$tarball" --access public --provenance
-                  done
+                      npm publish "./$tarball" --access public --provenance --ignore-scripts < /dev/null
+                  done < order
 
     image:
         # Independent of npm: the server image installs engines from the Python sources baked into it
@@ -103,7 +154,11 @@ jobs:
             # The GHCR mirror, which every compose.yaml from before 0.1.24 still pulls. image.yml.
             packages: write
         uses: ./.github/workflows/image.yml
-        secrets: inherit
+        # These two by name. `inherit` handed it every secret in the repository, the release app's
+        # private key among them, which can push tags.
+        secrets:
+            DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         with:
             push: true
 
