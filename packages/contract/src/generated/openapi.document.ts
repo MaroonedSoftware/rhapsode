@@ -2038,6 +2038,10 @@ export const OPENAPI_DOCUMENT: OpenApiDocument = {
                     },
                     "retryable": {
                         "type": "boolean"
+                    },
+                    "acceptLicense": {
+                        "type": "string",
+                        "description": "The weights licence to show somebody and send as `accept`. Core only. § 10."
                     }
                 },
                 "required": [
