@@ -11,4 +11,9 @@ class Sdk(BaseClient):
         self.rhapsodeWorker = RhapsodeWorkerClient(base_url, headers)
         self.rhapsodePublic = RhapsodePublicClient(base_url, headers)
 
+    async def _close(self) -> None:
+        await super()._close()
+        await self.rhapsodeWorker._close()
+        await self.rhapsodePublic._close()
+
 __all__ = ["BaseClient", "SdkError", "UNKNOWN", "UnknownValue", "Sdk", "RhapsodeWorkerClient", "RhapsodePublicClient"]
