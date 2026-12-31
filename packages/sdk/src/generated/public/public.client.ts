@@ -1,5 +1,5 @@
 import type { SdkFetch, SseEventStream, SseRequestOptions } from '../sdk-options.js';
-import { parseSse, sseRequestHeaders, bigIntReplacer, parseJson, buildQueryString, readContentType } from '../sdk-options.js';
+import { parseSse, sseRequestHeaders, bigIntReplacer, parseJson, buildQueryString, readContentType, encodePathParam } from '../sdk-options.js';
 import type {
     Capabilities,
     CatalogEntry,
@@ -89,7 +89,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 503; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/capabilities`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/capabilities`, {
             method: 'GET',
             expectStatuses: [404, 503],
         });
@@ -110,7 +110,7 @@ export class PublicClient {
     async engineVoices(
         engine: string,
     ): Promise<{ status: 200; contentType: 'application/json'; data: Voice[] } | { status: 404; contentType: 'application/json'; data: ErrorBody }> {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/voices`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/voices`, {
             method: 'GET',
             expectStatuses: [404],
         });
@@ -136,7 +136,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 422; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/voices`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/voices`, {
             method: 'POST',
             body: body,
             expectStatuses: [400, 403, 404, 422],
@@ -169,7 +169,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 422; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/voices/${encodeURIComponent(voice)}`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/voices/${encodePathParam(voice)}`, {
             method: 'DELETE',
             expectStatuses: [400, 403, 404, 422],
         });
@@ -195,7 +195,7 @@ export class PublicClient {
         engine: string,
         voice: string,
     ): Promise<{ status: 200; contentType: 'audio/wav'; data: Blob } | { status: 404; contentType: 'application/json'; data: ErrorBody }> {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/voices/${encodeURIComponent(voice)}/preview`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/voices/${encodePathParam(voice)}/preview`, {
             method: 'GET',
             expectStatuses: [404],
         });
@@ -262,7 +262,7 @@ export class PublicClient {
         | { status: 429; contentType: 'application/json'; data: ErrorBody }
         | { status: 503; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/dialogue`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/dialogue`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body, bigIntReplacer),
@@ -309,7 +309,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}`, {
             method: 'DELETE',
             expectStatuses: [403, 404, 409],
         });
@@ -339,7 +339,7 @@ export class PublicClient {
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
         const qs = buildQueryString(query);
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/unload${qs}`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/unload${qs}`, {
             method: 'POST',
             expectStatuses: [403, 404, 409],
         });
@@ -370,7 +370,7 @@ export class PublicClient {
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
         const qs = buildQueryString(query);
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/install${qs}`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/install${qs}`, {
             method: 'POST',
             expectStatuses: [400, 403, 404, 409],
         });
@@ -403,7 +403,7 @@ export class PublicClient {
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
         const qs = buildQueryString(query);
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/reinstall${qs}`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/reinstall${qs}`, {
             method: 'POST',
             expectStatuses: [400, 403, 404, 409],
         });
@@ -434,7 +434,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/pull`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/pull`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body, bigIntReplacer),
@@ -465,7 +465,7 @@ export class PublicClient {
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
         | { status: 409; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/engines/${encodeURIComponent(engine)}/warm`, {
+        const result = await this.fetch(`/engines/${encodePathParam(engine)}/warm`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body, bigIntReplacer),
@@ -532,7 +532,7 @@ export class PublicClient {
         | { status: 403; contentType: 'application/json'; data: ErrorBody }
         | { status: 404; contentType: 'application/json'; data: ErrorBody }
     > {
-        const result = await this.fetch(`/installs/${encodeURIComponent(job)}`, {
+        const result = await this.fetch(`/installs/${encodePathParam(job)}`, {
             method: 'GET',
             expectStatuses: [403, 404],
         });
@@ -552,7 +552,7 @@ export class PublicClient {
      * @throws {SdkError<InstallJobEventsErrorBody>} on 403, 404
      */
     async installJobEvents(job: string, requestOptions?: SseRequestOptions): Promise<SseEventStream<FeedEvent>> {
-        const result = await this.fetch(`/installs/${encodeURIComponent(job)}/events`, {
+        const result = await this.fetch(`/installs/${encodePathParam(job)}/events`, {
             method: 'GET',
             headers: sseRequestHeaders(requestOptions),
             signal: requestOptions?.signal,
