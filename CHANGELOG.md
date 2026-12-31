@@ -2,6 +2,13 @@
 
 Every package releases at one version. protocol.md § 9.
 
+## 0.1.32
+
+- The client SDK refuses `.` and `..` as an engine, voice or job id, throwing before it sends anything. Percent-encoding leaves both alone and URL parsing resolves them, so the request went to a different route from the one the method names: `DELETE /engines/kokoro/voices/..` is `DELETE /engines/kokoro/`. This comes from regenerating the SDK with the updated contract compiler.
+- `/speak/stream` no longer stalls the server on a long run of text with no sentence end.
+  
+  A session holding text that never reaches a full stop, which a model writing a list or a table does, used to split everything it held to find each piece to speak. With 100,000 characters waiting that was 173 ms a piece and 3 s to speak all of it, and nothing else on the server was answered meanwhile. Each piece is now cut from the front of what is waiting, in about a millisecond, and the same text takes about 30 ms in all. A `flush` of that much text took 262 ms and takes about 7 ms. The pieces are the same ones as before.
+
 ## 0.1.31
 
 - A request waiting for a model slot is no longer left asleep beside a free one. A release woke only the

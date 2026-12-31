@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
     title: Rhapsode
-    version: 0.1.31
+    version: 0.1.32
 paths:
     /health:
         get:
