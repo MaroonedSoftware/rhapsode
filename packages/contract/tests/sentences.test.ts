@@ -65,6 +65,63 @@ describe('SentenceCutter', () => {
         expect(cutter.pending).toBeLessThan(300);
     }, 20_000);
 
+    it('takes a piece of text with no sentence end without measuring the whole of it', () => {
+        // Each piece used to split the whole backlog to find its first: 173 ms a piece with 100,000
+        // characters waiting, so most of a minute here, on the thread that serves everybody else.
+        const cutter = new SentenceCutter(4096);
+        cutter.push('word '.repeat(60_000));
+        let pieces = 0;
+        while (cutter.next() !== undefined) pieces++;
+        expect(pieces).toBeGreaterThan(70);
+        expect(cutter.pending).toBeLessThan(8200);
+    }, 20_000);
+
+    it('cuts text with no sentence end exactly where splitting all of it would', () => {
+        // The cut looks only at the front of the backlog, so it is held to the answer the whole gives.
+        const random = seeded(20261231);
+        const pick = <T>(from: T[]): T => from[Math.floor(random() * from.length)]!;
+        const token = (limit: number): string =>
+            pick([
+                () => 'w'.repeat(1 + Math.floor(random() * 9)),
+                () => 'w'.repeat(1 + Math.floor(random() * 9)),
+                () => `${'w'.repeat(1 + Math.floor(random() * 5))},`,
+                () => `${'w'.repeat(1 + Math.floor(random() * 5))};`,
+                () => '[laughs softly]',
+                () => 'x'.repeat(limit + Math.floor(random() * limit * 5)),
+                () => '天'.repeat(1 + Math.floor(random() * limit * 6)),
+                () => `${'气'.repeat(1 + Math.floor(random() * limit * 2))}，`,
+                () => '\u{20000}'.repeat(1 + Math.floor(random() * limit * 3)),
+            ])();
+
+        for (const limit of [8, 20, 64]) {
+            for (let round = 0; round < 60; round++) {
+                const text = Array.from({ length: 5 + Math.floor(random() * 60) }, () => token(limit)).join(pick([' ', ' ', '  ', '\n']));
+                const cutter = new SentenceCutter(limit);
+                cutter.push(text);
+                let remaining = text;
+                for (;;) {
+                    const whole = segments(remaining, limit);
+                    const expected = whole.length < 2 ? undefined : whole[0];
+                    expect(cutter.next()).toBe(expected);
+                    if (expected === undefined) break;
+                    remaining = after(remaining, expected);
+                }
+                expect(cutter.rest()).toEqual(segments(remaining, limit).filter(piece => piece.trim().length > 0));
+            }
+        }
+    }, 20_000);
+
+    it('cuts a sentence far longer than the limit, then finds the stop that ends it', () => {
+        const cutter = new SentenceCutter(20);
+        cutter.push(`${'alpha bravo charlie '.repeat(40)}delta. Next`);
+        const pieces: string[] = [];
+        for (let piece = cutter.next(); piece !== undefined; piece = cutter.next()) pieces.push(piece);
+        expect(pieces).toHaveLength(41);
+        expect(pieces[0]).toBe('alpha bravo charlie');
+        expect(pieces.at(-1)).toBe('delta.');
+        expect(cutter.rest()).toEqual(['Next']);
+    });
+
     it('packs only up to the limit', () => {
         const cutter = new SentenceCutter(12);
         cutter.push('One. Two words. Three more. And');
@@ -134,3 +191,25 @@ describe('SentenceCutter', () => {
         expect(cutter.rest()).toEqual([]);
     });
 });
+
+/** What is left of `text` once `piece` is taken from its front, counting only what is not whitespace. */
+function after(text: string, piece: string): string {
+    let wanted = piece.replace(/\s/gu, '').length;
+    let index = 0;
+    while (wanted > 0 && index < text.length) {
+        if (!/\s/u.test(text[index]!)) wanted--;
+        index++;
+    }
+    return text.slice(index);
+}
+
+/** The same numbers on every run, so a failure can be run again. Mulberry32. */
+function seeded(seed: number): () => number {
+    let state = seed;
+    return () => {
+        state = (state + 0x6d2b79f5) | 0;
+        let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+        mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+        return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+    };
+}
