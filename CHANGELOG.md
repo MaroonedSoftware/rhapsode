@@ -2,6 +2,60 @@
 
 Every package releases at one version. protocol.md § 9.
 
+## 0.1.31
+
+- A request waiting for a model slot is no longer left asleep beside a free one. A release woke only the
+  request at the front of the queue, and that one could already have timed out, or fail to load, so
+  another still waiting slept until its `evictionWaitSeconds` ran out and was refused with
+  `model_unavailable`. A release now wakes every waiting request, and several waiting for the same model
+  share it at once instead of taking turns.
+- The web page and the wizard no longer lose track of what the server is doing.
+  
+  On the web page, speaking on a variant other than the loaded one keeps the line, the voice, the dials and the audio on the Try page, where it used to reset all of them and cut the audio off as it played. Leaving that page mid-request no longer leaks the audio. The panel following an install recovers when its stream is refused, by a proxy whose core is restarting for example: it reads the job again and shows how it ended or why it cannot be read, and follows it again if it is still running.
+  
+  `pnpm wizard install`, `reinstall` and `warm` reconnect when the connection drops and carry on from the last line they printed, instead of reporting a failure for a job that went on to finish. If the server stays away they say that the job may still be running.
+  
+  `pnpm wizard update --exit-code` exits 1 when the server could not check for a release, or has no answer yet, where it used to exit 0 as if everything were up to date. `--server` pointed at the web page rather than the API says to add `/api`. The config file `pnpm wizard setup` and `doctor --fix` write is readable by its owner only, since `management.token` can go in it; an existing file keeps its mode, so `chmod 600 rhapsode.config.json` if yours holds a token.
+  
+  `pnpm wizard uninstall <engine>` removes an engine the server installed, which only the web page could do. `pnpm wizard voices list`, `clone`, `blend` and `delete` manage an engine's voices as the Try page does. Uninstalling and deleting ask first, and a script passes `--yes`.
+  
+  A refusal that needs a weights licence accepted now names that licence in `error.acceptLicense`, and the web page and the wizard show it and ask, on a reinstall as well as an install. A reinstall asks whenever the weights' licence is not the one accepted at install, where before it asked only when commercial use was no longer allowed. "Reinstall all" skips such an engine and says so.
+- The config file is checked when the server starts, against the same rules as `PATCH /settings`. A value it cannot use, or a key it does not know, stops the start with a message naming each one. It used to be believed, and `management.origins` written as a string rather than a list turned the check that keeps foreign pages out of the install routes into a substring search. **On upgrade:** a file with a misspelt key or an invalid value that used to start will not, and the message says what to change.
+- The management routes check the name a request was sent to, not only the page it came from. A web page whose name had been rebound to this machine could read the settings, every install job and its events, and through the Docker image's page port it did so with the management token that proxy attaches. A request is now answered only when its `Host`, and a proxy's `X-Forwarded-Host`, is `localhost`, an IP address or the host of an origin in `management.origins`. A caller that presents the token itself may still use any name. **On upgrade:** if you reach the page's port by name from a script (`curl http://tower:8081/api/...`), or the page through a proxy of your own, add that origin to `management.origins`.
+- The management token must be at least 16 characters, wherever it is set. One character used to be accepted. `openssl rand -base64 32` makes a good one. **On upgrade:** a shorter token in the config file stops the server from starting. One saved through the settings page is cleared at the start with a warning, which leaves the config file's token, or none, and then only this machine may manage engines.
+- The web page in the Docker image can no longer be put in a frame on another site, where a click meant for that site could land on Install.
+- Engines refuse a reference clip that is too long from its header, before decoding it. A small compressed file can hold days of audio, and Dia, Fish and Breeze decoded all of it to find out. Chatterbox and StyleTTS 2 had no limit and now take 20 seconds, the top of the range they already advertised. Kokoro checks the size a voicepack's members declare before unpacking them. Reinstall an engine to get its half of this.
+- The core and the Python worker SDK refuse a socket directory that belongs to another user or that anybody else can open. The default is a predictable name in the system's temporary directory, so another account on the machine could create it first and answer for a worker. **On upgrade:** a `workers.socketDir` more open than mode `0700` stops engines from starting until it is closed: `chmod 700`, or `RuntimeDirectoryMode=0700` under systemd.
+- `/speak/stream` holds at most 100,000 characters waiting to be spoken, about an hour and a half of speech, and one frame of at most 1 MiB. A session that goes past either is closed, where one socket used to be able to fill the server's memory. Cutting a long buffer into sentences no longer slows down with the square of its length, and a model that takes over a minute to load no longer ends the session as idle.
+- An engine worker that starts but fails its handshake is now stopped. One that timed out, printed
+  something else on stdout first, or spoke a contract this core does not was left running, and the next
+  request started another beside it. It now gets `SIGTERM`, then `SIGKILL` after `workers.drainGraceMs`,
+  and counts towards `workers.maxRestarts`, so an engine that can never start stops being tried.
+- Hanging up on a request now stops it. A client that went away while its `/speak`, dialogue or OpenAI
+  speech request was queued for a model, or while a `stream: false` answer was being made, was not
+  noticed: the line was synthesised to the end and everybody behind it waited. The core now gives up the
+  request's place in the queue or aborts it, and the worker stops a buffered synthesis or voice preview
+  at the engine's next chunk, as it already did for a streamed one. Engines need a reinstall to pick up
+  the worker's half.
+- A request that arrives while an engine is being uninstalled or reinstalled no longer starts its old
+  worker again. Stopping a worker takes up to `workers.drainGraceMs`, and a request in that window
+  started another from the old virtualenv: one about to be deleted, or, after a reinstall, one that went
+  on serving the version it replaced. Such a request now waits, and gets the reinstalled engine or
+  `unknown_engine`. A request whose worker was stopped while it queued for a model is spoken by the new
+  worker rather than failing with `internal`.
+- Hearing a voice's preview now goes through residency, as `/speak` does. It loaded a model without the
+  core knowing, so previewing a voice of one engine while another was resident put both on the card, past
+  `residency.maxResidentModels`, and the second was never listed or freed. A preview now evicts or waits
+  for a slot like any other synthesis, is freed by the keep-alive, and answers a failure with an error
+  envelope rather than a broken connection.
+  
+  A worker also no longer speaks on a model that is being unloaded. A request waiting its turn did not
+  check that its model was still there when the turn came. Engines need a reinstall to pick that up.
+- A `/speak/stream` session that closes while it is queued for a model now gives up its place. It used to
+  wait on, and at its turn evicted a loaded model to load one nobody was listening for. A session whose
+  worker was stopped while it queued now speaks through the new one, rather than answering `ready` and
+  failing its first sentence as `internal`.
+
 ## 0.1.30
 
 - The client SDK's event streams resume more reliably. A stream's `lastEventId` now advances only when its event is dispatched, so an event cut off by a dropped connection is sent again on resume rather than skipped, and an empty event id clears the cursor instead of sending an empty `Last-Event-ID` header. This comes from regenerating the SDK with the updated contract compiler.
