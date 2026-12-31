@@ -78,13 +78,23 @@ function cut(word: string, limit: number): string[] {
 function pack(pieces: string[], limit: number, between: (left: string, right: string) => string = joint): string[] {
     const packed: string[] = [];
     let current = '';
+    // Kept beside `current` rather than counted from it for every piece. Counting is a walk over the
+    // string, since a length is in code points, and a walk per word made packing cost the limit times
+    // the number of words: 262 ms to split 100,000 characters at a limit of 4096, on a busy Mac.
+    let size = 0;
     for (const piece of pieces) {
         const gap = between(current, piece);
-        if (current && length(current) + length(gap) + length(piece) > limit) {
+        const added = length(piece);
+        if (current && size + length(gap) + added > limit) {
             packed.push(current);
             current = piece;
+            size = added;
+        } else if (current) {
+            current = `${current}${gap}${piece}`;
+            size += length(gap) + added;
         } else {
-            current = current ? `${current}${gap}${piece}` : piece;
+            current = piece;
+            size = added;
         }
     }
     if (current) packed.push(current);
@@ -93,10 +103,20 @@ function pack(pieces: string[], limit: number, between: (left: string, right: st
 
 /** Nothing between two CJK characters, which is where the text had nothing; a space otherwise. */
 function joint(left: string, right: string): string {
-    const last = [...left].at(-1);
-    const first = [...right][0];
-    return last !== undefined && first !== undefined && IS_CJK.test(last) && IS_CJK.test(first) ? '' : ' ';
+    const last = lastCharacter(left);
+    const first = right.codePointAt(0);
+    return last !== undefined && first !== undefined && IS_CJK.test(last) && IS_CJK.test(String.fromCodePoint(first)) ? '' : ' ';
 }
+
+/** The last code point of a string, without walking to it: both halves of a pair when it ends in one. */
+function lastCharacter(text: string): string | undefined {
+    if (text.length === 0) return undefined;
+    const pair = text.length > 1 && isLowSurrogate(text.charCodeAt(text.length - 1)) && isHighSurrogate(text.charCodeAt(text.length - 2));
+    return text.slice(pair ? -2 : -1);
+}
+
+const isHighSurrogate = (unit: number): boolean => unit >= 0xd800 && unit <= 0xdbff;
+const isLowSurrogate = (unit: number): boolean => unit >= 0xdc00 && unit <= 0xdfff;
 
 /**
  * Characters as Python counts them, by code point. JavaScript's `length` counts UTF-16 units, and a
@@ -157,7 +177,9 @@ export class SentenceCutter {
             return this.#cutFrom(text.slice(0, chosen.index));
         }
 
-        if (length(text.trim()) <= this.limit) return undefined;
+        // Twice the limit in UTF-16 units is more than the limit in characters, so a long backlog is
+        // known to be over without being counted.
+        if (text.length <= this.limit * 2 && length(text.trim()) <= this.limit) return undefined;
         return this.#cutFrom(text);
     }
 
@@ -172,13 +194,27 @@ export class SentenceCutter {
     /**
      * The first piece of an over-long head, taken from the front of the text. Only once there is a
      * piece after it, so the last word of what has arrived, which may be half a word, is never sent.
+     *
+     * From the front of the head and not the whole of it. Splitting all of a backlog to take its first
+     * piece cost 173 ms a piece with 100,000 characters of text that never reaches a full stop, and 3 s
+     * to speak all of it, on the thread that serves everybody else. Where a window ends can change its
+     * last piece and the one before, which may have closed on a word the window cut short, but nothing
+     * earlier: packing is greedy from the left. So a window's first piece is taken once two more follow
+     * it, and a window that has too few is widened until it is the head.
      */
     #cutFrom(head: string): string | undefined {
-        const pieces = segments(head, this.limit);
-        if (pieces.length < 2) return undefined;
-        const piece = pieces[0]!;
-        this.#consume(offsetAfter(this.#text, piece));
-        return piece;
+        for (let width = Math.max(this.limit, 1) * 4; ; width *= 2) {
+            const whole = width >= head.length;
+            // Never between the halves of a pair, which would leave half a character in each.
+            const end = whole ? head.length : isLowSurrogate(head.charCodeAt(width)) ? width - 1 : width;
+            const pieces = segments(head.slice(0, end), this.limit);
+            if (pieces.length >= (whole ? 2 : 3)) {
+                const piece = pieces[0]!;
+                this.#consume(offsetAfter(this.#text, piece));
+                return piece;
+            }
+            if (whole) return undefined;
+        }
     }
 
     #consume(end: number): void {
